@@ -6,8 +6,7 @@ export const firebaseConfig = {
   appId: import.meta.env.VITE_FIREBASE_APP_ID as string | undefined,
 };
 
-// This project's Firestore database was created with the ID "default" (not the usual "(default)"), so that is the fallback.
-// Set VITE_FIREBASE_DATABASE_ID=(default) if you ever use the standard default database.
-export const firestoreDatabaseId = (import.meta.env.VITE_FIREBASE_DATABASE_ID as string | undefined) || 'default';
+// Standard database with the usual ID "(default)". Set VITE_FIREBASE_DATABASE_ID only if you use a named database.
+export const firestoreDatabaseId = (import.meta.env.VITE_FIREBASE_DATABASE_ID as string | undefined) || '(default)';
 
 export const isSyncConfigured = Boolean(firebaseConfig.apiKey && firebaseConfig.authDomain && firebaseConfig.projectId);
