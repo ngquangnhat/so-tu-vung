@@ -22,6 +22,7 @@ import {
   onSnapshot,
   writeBatch,
   getDocsFromServer,
+  waitForPendingWrites,
   type QuerySnapshot,
   type Unsubscribe,
 } from 'firebase/firestore';
@@ -49,6 +50,7 @@ export interface SyncStatus {
   localCount: number;
   projectId: string;
   verifiedRemoteCount: number | null; // cards read back from the server after the last manual sync
+  dataUrl: string; // direct link to this account's cards in the Firebase console
 }
 let status: SyncStatus = {
   state: 'idle',
@@ -58,6 +60,7 @@ let status: SyncStatus = {
   localCount: 0,
   projectId: firebaseConfig.projectId ?? '',
   verifiedRemoteCount: null,
+  dataUrl: '',
 };
 const statusListeners = new Set<(s: SyncStatus) => void>();
 function setStatus(patch: Partial<SyncStatus>): void {
@@ -94,7 +97,10 @@ function queuePush(tx: Transaction, id: string): void {
   if (!currentUid || remoteTxs.has(tx)) return;
   // Push only after the local write commits, reading the final stored state.
   tx.on('complete', () => {
-    pushCard(id).catch((err: unknown) => console.error('Sync push failed', err));
+    pushCard(id).catch((err: unknown) => {
+      console.error('Sync push failed', err);
+      setStatus({ state: 'error', message: 'Không ghi được thẻ lên đám mây: ' + describeError(err) });
+    });
   });
 }
 
@@ -146,7 +152,11 @@ async function handleSnapshot(uid: string, snap: QuerySnapshot, isFirstServerSna
 }
 
 function startSync(uid: string): void {
-  setStatus({ state: 'syncing', message: '' });
+  setStatus({
+    state: 'syncing',
+    message: '',
+    dataUrl: `https://console.firebase.google.com/project/${firebaseConfig.projectId}/firestore/databases/-default-/data/~2Fusers~2F${uid}~2Fcards`,
+  });
   let serverSeen = false;
   let chain = Promise.resolve();
   // includeMetadataChanges: without it, an empty cached result confirmed by the server fires no second snapshot,
@@ -177,6 +187,14 @@ export async function resyncNow(): Promise<void> {
   try {
     const snap = await getDocsFromServer(collection(fs, 'users', uid, 'cards'));
     await handleSnapshot(uid, snap as unknown as QuerySnapshot, true);
+    // Writes only count once the server confirms them; surface a stuck connection instead of reporting success.
+    const confirmed = await Promise.race([
+      waitForPendingWrites(fs).then(() => true),
+      new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 8000)),
+    ]);
+    if (!confirmed) {
+      throw new Error('Máy chủ chưa xác nhận ghi (mạng hoặc tiện ích trình duyệt có thể đang chặn firestore.googleapis.com).');
+    }
     // Read back from the server so the status shows what is really stored, not just what was queued.
     const check = await getDocsFromServer(collection(fs, 'users', uid, 'cards'));
     setStatus({ verifiedRemoteCount: check.size });

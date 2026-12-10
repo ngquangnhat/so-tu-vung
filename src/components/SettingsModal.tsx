@@ -15,7 +15,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, o
 
   const [userEmail, setUserEmail] = useState<string | null>(null);
   const [authBusy, setAuthBusy] = useState(false);
-  const [syncInfo, setSyncInfo] = useState<{ state: string; message: string; lastSync: string | null; remoteCount: number; localCount: number; projectId: string; verifiedRemoteCount: number | null } | null>(null);
+  const [syncInfo, setSyncInfo] = useState<{ state: string; message: string; lastSync: string | null; remoteCount: number; localCount: number; projectId: string; verifiedRemoteCount: number | null; dataUrl: string } | null>(null);
 
   useEffect(() => {
     if (isOpen) {
@@ -179,6 +179,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, o
                       } Project: ${syncInfo.projectId}.`
                     : 'Chưa đồng bộ lần nào.'}
                 </div>
+                {syncInfo.dataUrl && (
+                  <a
+                    href={syncInfo.dataUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="block text-xs text-indigo-600 dark:text-indigo-400 hover:underline"
+                  >
+                    Mở dữ liệu của tài khoản này trong Firebase Console
+                  </a>
+                )}
                 <button
                   onClick={handleResync}
                   disabled={authBusy}
