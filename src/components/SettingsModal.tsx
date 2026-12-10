@@ -15,7 +15,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, o
 
   const [userEmail, setUserEmail] = useState<string | null>(null);
   const [authBusy, setAuthBusy] = useState(false);
-  const [syncInfo, setSyncInfo] = useState<{ state: string; message: string; lastSync: string | null; remoteCount: number; localCount: number } | null>(null);
+  const [syncInfo, setSyncInfo] = useState<{ state: string; message: string; lastSync: string | null; remoteCount: number; localCount: number; projectId: string; verifiedRemoteCount: number | null } | null>(null);
 
   useEffect(() => {
     if (isOpen) {
@@ -174,7 +174,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, o
                     : syncInfo.state === 'syncing'
                     ? 'Đang đồng bộ...'
                     : syncInfo.lastSync
-                    ? `Đã đồng bộ lúc ${new Date(syncInfo.lastSync).toLocaleTimeString('vi-VN')}. Trên máy: ${syncInfo.localCount} thẻ, trên đám mây lúc kết nối: ${syncInfo.remoteCount} thẻ.`
+                    ? `Đã đồng bộ lúc ${new Date(syncInfo.lastSync).toLocaleTimeString('vi-VN')}. Trên máy: ${syncInfo.localCount} thẻ, trên đám mây lúc kết nối: ${syncInfo.remoteCount} thẻ.${
+                        syncInfo.verifiedRemoteCount !== null ? ` Kiểm tra lại từ máy chủ: ${syncInfo.verifiedRemoteCount} thẻ.` : ''
+                      } Project: ${syncInfo.projectId}.`
                     : 'Chưa đồng bộ lần nào.'}
                 </div>
                 <button

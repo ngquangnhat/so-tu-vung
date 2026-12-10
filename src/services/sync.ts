@@ -47,8 +47,18 @@ export interface SyncStatus {
   lastSync: string | null;
   remoteCount: number;
   localCount: number;
+  projectId: string;
+  verifiedRemoteCount: number | null; // cards read back from the server after the last manual sync
 }
-let status: SyncStatus = { state: 'idle', message: '', lastSync: null, remoteCount: 0, localCount: 0 };
+let status: SyncStatus = {
+  state: 'idle',
+  message: '',
+  lastSync: null,
+  remoteCount: 0,
+  localCount: 0,
+  projectId: firebaseConfig.projectId ?? '',
+  verifiedRemoteCount: null,
+};
 const statusListeners = new Set<(s: SyncStatus) => void>();
 function setStatus(patch: Partial<SyncStatus>): void {
   status = { ...status, ...patch };
@@ -139,7 +149,9 @@ function startSync(uid: string): void {
   setStatus({ state: 'syncing', message: '' });
   let serverSeen = false;
   let chain = Promise.resolve();
-  stopSnapshot = onSnapshot(collection(fs, 'users', uid, 'cards'), (snap) => {
+  // includeMetadataChanges: without it, an empty cached result confirmed by the server fires no second snapshot,
+  // so the "upload cards that exist only on this device" step would never run.
+  stopSnapshot = onSnapshot(collection(fs, 'users', uid, 'cards'), { includeMetadataChanges: true }, (snap) => {
     const isFirstServerSnapshot = !serverSeen && !snap.metadata.fromCache;
     if (isFirstServerSnapshot) serverSeen = true;
     // Process snapshots one at a time so local writes stay in order.
@@ -165,6 +177,9 @@ export async function resyncNow(): Promise<void> {
   try {
     const snap = await getDocsFromServer(collection(fs, 'users', uid, 'cards'));
     await handleSnapshot(uid, snap as unknown as QuerySnapshot, true);
+    // Read back from the server so the status shows what is really stored, not just what was queued.
+    const check = await getDocsFromServer(collection(fs, 'users', uid, 'cards'));
+    setStatus({ verifiedRemoteCount: check.size });
   } catch (err: unknown) {
     console.error('Manual sync failed', err);
     setStatus({ state: 'error', message: describeError(err) });
