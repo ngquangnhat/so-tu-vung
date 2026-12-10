@@ -21,6 +21,7 @@ import {
   deleteDoc,
   onSnapshot,
   writeBatch,
+  getDocsFromServer,
   type QuerySnapshot,
   type Unsubscribe,
 } from 'firebase/firestore';
@@ -38,6 +39,33 @@ const fs = initializeFirestore(app, {
 
 let currentUid: string | null = null;
 let stopSnapshot: Unsubscribe | null = null;
+
+// Visible sync state so problems (wrong Firestore rules, offline, blocked storage) show up in Settings instead of the console.
+export interface SyncStatus {
+  state: 'idle' | 'syncing' | 'ok' | 'error';
+  message: string;
+  lastSync: string | null;
+  remoteCount: number;
+  localCount: number;
+}
+let status: SyncStatus = { state: 'idle', message: '', lastSync: null, remoteCount: 0, localCount: 0 };
+const statusListeners = new Set<(s: SyncStatus) => void>();
+function setStatus(patch: Partial<SyncStatus>): void {
+  status = { ...status, ...patch };
+  statusListeners.forEach((fn) => fn(status));
+}
+export function onSyncStatus(fn: (s: SyncStatus) => void): Unsubscribe {
+  statusListeners.add(fn);
+  fn(status);
+  return () => statusListeners.delete(fn);
+}
+
+function describeError(err: unknown): string {
+  const code = (err as { code?: string }).code ?? '';
+  if (code === 'permission-denied') return 'Firestore từ chối quyền (permission-denied). Kiểm tra lại Rules trong Firebase đã dán đúng chưa.';
+  if (code === 'unavailable') return 'Không kết nối được máy chủ (đang offline?). Sẽ tự thử lại.';
+  return `${code || 'lỗi'}: ${(err as Error).message ?? String(err)}`.slice(0, 200);
+}
 
 // Dexie transactions that apply server data are tagged so the hooks below don't echo them back.
 const remoteTxs = new WeakSet<Transaction>();
@@ -96,6 +124,7 @@ async function handleSnapshot(uid: string, snap: QuerySnapshot, isFirstServerSna
   // shortcut: a card deleted on another device can come back if this device lost its Firestore cache; add tombstones if that ever matters.
   if (isFirstServerSnapshot) {
     const remoteIds = new Set(snap.docs.map((d) => d.id));
+    setStatus({ remoteCount: snap.size });
     const localOnly = (await db.cards.toArray()).filter((card) => !remoteIds.has(card.id));
     for (let i = 0; i < localOnly.length; i += 400) {
       const batch = writeBatch(fs);
@@ -103,9 +132,11 @@ async function handleSnapshot(uid: string, snap: QuerySnapshot, isFirstServerSna
       await batch.commit();
     }
   }
+  setStatus({ state: 'ok', message: '', lastSync: new Date().toISOString(), localCount: await db.cards.count() });
 }
 
 function startSync(uid: string): void {
+  setStatus({ state: 'syncing', message: '' });
   let serverSeen = false;
   let chain = Promise.resolve();
   stopSnapshot = onSnapshot(collection(fs, 'users', uid, 'cards'), (snap) => {
@@ -114,8 +145,31 @@ function startSync(uid: string): void {
     // Process snapshots one at a time so local writes stay in order.
     chain = chain
       .then(() => handleSnapshot(uid, snap, isFirstServerSnapshot))
-      .catch((err: unknown) => console.error('Sync apply failed', err));
-  }, (err) => console.error('Sync listener failed', err));
+      .catch((err: unknown) => {
+        console.error('Sync apply failed', err);
+        setStatus({ state: 'error', message: describeError(err) });
+      });
+  }, (err) => {
+    console.error('Sync listener failed', err);
+    setStatus({ state: 'error', message: describeError(err) });
+  });
+}
+
+/** Manual "sync now": restart the listener and force a read from the server (not the local cache). */
+export async function resyncNow(): Promise<void> {
+  const uid = currentUid;
+  if (!uid) return;
+  stopSnapshot?.();
+  stopSnapshot = null;
+  setStatus({ state: 'syncing', message: '' });
+  try {
+    const snap = await getDocsFromServer(collection(fs, 'users', uid, 'cards'));
+    await handleSnapshot(uid, snap as unknown as QuerySnapshot, true);
+  } catch (err: unknown) {
+    console.error('Manual sync failed', err);
+    setStatus({ state: 'error', message: describeError(err) });
+  }
+  startSync(uid);
 }
 
 onAuthStateChanged(auth, (user) => {
@@ -123,6 +177,7 @@ onAuthStateChanged(auth, (user) => {
   stopSnapshot = null;
   currentUid = user?.uid ?? null;
   if (user) startSync(user.uid);
+  else setStatus({ state: 'idle', message: '' });
 });
 
 export function onUserChange(callback: (user: User | null) => void): Unsubscribe {

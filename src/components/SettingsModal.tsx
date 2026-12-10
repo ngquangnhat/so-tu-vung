@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { X, Key, Download, Upload, AlertTriangle, Cloud, LogIn, LogOut } from 'lucide-react';
+import { X, Key, Download, Upload, AlertTriangle, Cloud, LogIn, LogOut, RefreshCw } from 'lucide-react';
 import { exportCardsToJson, importCardsFromJson } from '../services/db';
 import { getErrorMessage } from '../types/card';
 import { isSyncConfigured } from '../services/syncConfig';
@@ -15,6 +15,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, o
 
   const [userEmail, setUserEmail] = useState<string | null>(null);
   const [authBusy, setAuthBusy] = useState(false);
+  const [syncInfo, setSyncInfo] = useState<{ state: string; message: string; lastSync: string | null; remoteCount: number; localCount: number } | null>(null);
 
   useEffect(() => {
     if (isOpen) {
@@ -28,7 +29,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, o
     let cancelled = false;
     import('../services/sync')
       .then((sync) => {
-        if (!cancelled) unsubscribe = sync.onUserChange((user) => setUserEmail(user ? user.email ?? user.uid : null));
+        if (cancelled) return;
+        const offUser = sync.onUserChange((user) => setUserEmail(user ? user.email ?? user.uid : null));
+        const offStatus = sync.onSyncStatus(setSyncInfo);
+        unsubscribe = () => {
+          offUser();
+          offStatus();
+        };
       })
       .catch((err: unknown) => setStatusMessage({ type: 'error', text: 'Không tải được đồng bộ: ' + getErrorMessage(err) }));
     return () => {
@@ -52,6 +59,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, o
       }
     } catch (error: unknown) {
       setStatusMessage({ type: 'error', text: 'Lỗi đăng nhập: ' + getErrorMessage(error) });
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleResync = async () => {
+    setAuthBusy(true);
+    try {
+      const sync = await import('../services/sync');
+      await sync.resyncNow();
     } finally {
       setAuthBusy(false);
     }
@@ -142,6 +159,32 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, o
                 {userEmail ? <LogOut className="w-4 h-4" /> : <LogIn className="w-4 h-4" />}
                 {authBusy ? 'Đang xử lý...' : userEmail ? 'Đăng xuất' : 'Đăng nhập bằng Google'}
               </button>
+            )}
+            {isSyncConfigured && userEmail && syncInfo && (
+              <div className="space-y-2">
+                <div
+                  className={`p-3 rounded-xl text-xs font-medium border ${
+                    syncInfo.state === 'error'
+                      ? 'bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800'
+                      : 'bg-slate-50 dark:bg-slate-800/60 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                  }`}
+                >
+                  {syncInfo.state === 'error'
+                    ? `Lỗi đồng bộ: ${syncInfo.message}`
+                    : syncInfo.state === 'syncing'
+                    ? 'Đang đồng bộ...'
+                    : syncInfo.lastSync
+                    ? `Đã đồng bộ lúc ${new Date(syncInfo.lastSync).toLocaleTimeString('vi-VN')}. Trên máy: ${syncInfo.localCount} thẻ, trên đám mây lúc kết nối: ${syncInfo.remoteCount} thẻ.`
+                    : 'Chưa đồng bộ lần nào.'}
+                </div>
+                <button
+                  onClick={handleResync}
+                  disabled={authBusy}
+                  className="px-4 py-2 rounded-xl border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-60 text-slate-700 dark:text-slate-200 font-medium text-xs flex items-center gap-2 transition"
+                >
+                  <RefreshCw className="w-4 h-4 text-indigo-500" /> Đồng bộ ngay
+                </button>
+              </div>
             )}
           </section>
 
