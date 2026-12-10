@@ -2,7 +2,15 @@
 // Dexie stays the local source for the UI; Firestore (with its own offline cache) carries changes between devices.
 // Data lives at users/{uid}/cards/{cardId}.
 import { initializeApp } from 'firebase/app';
-import { getAuth, GoogleAuthProvider, onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
+import {
+  getAuth,
+  GoogleAuthProvider,
+  onAuthStateChanged,
+  signInWithPopup,
+  signInWithRedirect,
+  signOut,
+  type User,
+} from 'firebase/auth';
 import {
   initializeFirestore,
   persistentLocalCache,
@@ -122,7 +130,18 @@ export function onUserChange(callback: (user: User | null) => void): Unsubscribe
 }
 
 export async function signInWithGoogle(): Promise<void> {
-  await signInWithPopup(auth, new GoogleAuthProvider());
+  const provider = new GoogleAuthProvider();
+  try {
+    await signInWithPopup(auth, provider);
+  } catch (err: unknown) {
+    // Mobile browsers (iOS) often block or cannot use popups; fall back to a full-page redirect.
+    const code = (err as { code?: string }).code;
+    if (code === 'auth/popup-blocked' || code === 'auth/operation-not-supported-in-this-environment') {
+      await signInWithRedirect(auth, provider);
+      return;
+    }
+    throw err;
+  }
 }
 
 export async function signOutUser(): Promise<void> {
