@@ -54,11 +54,6 @@ export interface Card {
 export type ReviewMode = 'mix' | 'flip' | 'cloze' | 'pronounce' | 'write' | 'listen';
 export type ReviewGrade = 'forgot' | 'hard' | 'good' | 'easy';
 
-export interface AISettings {
-  provider: 'gemini' | 'claude';
-  apiKey: string;
-}
-
 export function getErrorMessage(error: unknown): string {
   if (error instanceof Error) return error.message;
   if (typeof error === 'string') return error;

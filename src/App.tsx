@@ -8,6 +8,7 @@ import { AddCardTab } from './components/AddCardTab';
 import { LibraryTab } from './components/LibraryTab';
 import { ReviewSession } from './components/ReviewSession';
 import { db, seedInitialCardsIfEmpty } from './services/db';
+import { isSyncConfigured } from './services/syncConfig';
 import { isDueToday } from './services/srs';
 import { Card, ReviewMode, MASTERED_BOX_THRESHOLD } from './types/card';
 import { getStreakInfo, StreakData } from './services/streak';
@@ -56,6 +57,10 @@ export const App: React.FC = () => {
     seedInitialCardsIfEmpty().catch((err: unknown) => {
       console.error('Failed to initialize database', err);
     });
+    // Starts Google sign-in state + cloud sync (separate chunk, only when Firebase is configured).
+    if (isSyncConfigured) {
+      import('./services/sync').catch((err: unknown) => console.error('Failed to load sync', err));
+    }
   }, []);
 
   // Refresh streak on mount and tab switch

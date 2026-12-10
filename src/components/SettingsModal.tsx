@@ -1,8 +1,8 @@
-import React, { useState, useEffect, useRef } from 'react';
-import { X, Key, Download, Upload, AlertTriangle, Check, Shield } from 'lucide-react';
-import { getAISettings, saveAISettings, DEFAULT_GEMINI_KEY } from '../services/ai';
+import React, { useState, useEffect } from 'react';
+import { X, Key, Download, Upload, AlertTriangle, Cloud, LogIn, LogOut } from 'lucide-react';
 import { exportCardsToJson, importCardsFromJson } from '../services/db';
 import { getErrorMessage } from '../types/card';
+import { isSyncConfigured } from '../services/syncConfig';
 
 interface SettingsModalProps {
   isOpen: boolean;
@@ -11,44 +11,50 @@ interface SettingsModalProps {
 }
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, onDataChanged }) => {
-  const [provider, setProvider] = useState<'gemini' | 'claude'>('gemini');
-  const [apiKey, setApiKey] = useState('');
-  const [savedSuccess, setSavedSuccess] = useState(false);
   const [statusMessage, setStatusMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
-  const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  useEffect(() => {
-    return () => {
-      if (saveTimerRef.current) {
-        clearTimeout(saveTimerRef.current);
-        saveTimerRef.current = null;
-      }
-    };
-  }, []);
+  const [userEmail, setUserEmail] = useState<string | null>(null);
+  const [authBusy, setAuthBusy] = useState(false);
 
   useEffect(() => {
     if (isOpen) {
-      const current = getAISettings();
-      setProvider(current.provider);
-      // If current key equals the system default, show empty in the input so user can enter custom if desired
-      setApiKey(current.apiKey === DEFAULT_GEMINI_KEY ? '' : current.apiKey);
-      setSavedSuccess(false);
       setStatusMessage(null);
     }
   }, [isOpen]);
 
+  useEffect(() => {
+    if (!isOpen || !isSyncConfigured) return;
+    let unsubscribe: (() => void) | undefined;
+    let cancelled = false;
+    import('../services/sync')
+      .then((sync) => {
+        if (!cancelled) unsubscribe = sync.onUserChange((user) => setUserEmail(user ? user.email ?? user.uid : null));
+      })
+      .catch((err: unknown) => setStatusMessage({ type: 'error', text: 'Không tải được đồng bộ: ' + getErrorMessage(err) }));
+    return () => {
+      cancelled = true;
+      unsubscribe?.();
+    };
+  }, [isOpen]);
+
   if (!isOpen) return null;
 
-  const handleSaveAISettings = (e: React.FormEvent) => {
-    e.preventDefault();
-    const finalKey = apiKey.trim() || (provider === 'gemini' ? DEFAULT_GEMINI_KEY : '');
-    saveAISettings({ provider, apiKey: finalKey });
-    setSavedSuccess(true);
-    if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
-    saveTimerRef.current = setTimeout(() => {
-      setSavedSuccess(false);
-      saveTimerRef.current = null;
-    }, 2500);
+  const handleAuth = async () => {
+    setAuthBusy(true);
+    try {
+      const sync = await import('../services/sync');
+      if (userEmail) {
+        await sync.signOutUser();
+        setStatusMessage({ type: 'success', text: 'Đã đăng xuất. Từ vựng vẫn còn trên máy này.' });
+      } else {
+        await sync.signInWithGoogle();
+        setStatusMessage({ type: 'success', text: 'Đã đăng nhập. Từ vựng sẽ tự đồng bộ giữa các thiết bị.' });
+      }
+    } catch (error: unknown) {
+      setStatusMessage({ type: 'error', text: 'Lỗi đăng nhập: ' + getErrorMessage(error) });
+    } finally {
+      setAuthBusy(false);
+    }
   };
 
   const handleExport = async () => {
@@ -109,79 +115,34 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, o
         </div>
 
         <div className="p-6 space-y-6 max-h-[80vh] overflow-y-auto">
-          {/* AI Settings Section */}
-          <section className="space-y-4">
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            AI (tự điền & chấm bài viết) chạy qua máy chủ bằng Claude, bạn không cần nhập API key.
+          </p>
+
+          {/* Account & cloud sync */}
+          <section className="space-y-3">
             <div>
               <h3 className="text-sm font-semibold text-slate-900 dark:text-white flex items-center gap-2">
-                Cấu hình AI (Tự điền & Chấm bài viết)
+                <Cloud className="w-4 h-4 text-indigo-500" /> Tài khoản & Đồng bộ
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                Ứng dụng đã có sẵn Google Gemini Key mặc định. Bạn có thể tự do nhập key riêng của mình (Gemini hoặc Claude).
+                {!isSyncConfigured
+                  ? 'Đồng bộ chưa được cấu hình trên máy chủ (thiếu biến môi trường Firebase).'
+                  : userEmail
+                  ? `Đang đăng nhập: ${userEmail}. Từ vựng và tiến độ tự đồng bộ giữa các thiết bị, kể cả khi học offline.`
+                  : 'Đăng nhập bằng Google để tự đồng bộ từ vựng giữa điện thoại và máy tính. Từ vựng hiện có trên máy sẽ được chuyển lên tài khoản.'}
               </p>
             </div>
-
-            <form onSubmit={handleSaveAISettings} className="space-y-3">
-              <div className="flex gap-4">
-                <label className="flex items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-300 cursor-pointer">
-                  <input
-                    type="radio"
-                    name="provider"
-                    value="gemini"
-                    checked={provider === 'gemini'}
-                    onChange={() => setProvider('gemini')}
-                    className="accent-indigo-600"
-                  />
-                  Google Gemini (Có key mặc định sẵn)
-                </label>
-                <label className="flex items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-300 cursor-pointer">
-                  <input
-                    type="radio"
-                    name="provider"
-                    value="claude"
-                    checked={provider === 'claude'}
-                    onChange={() => setProvider('claude')}
-                    className="accent-indigo-600"
-                  />
-                  Anthropic Claude
-                </label>
-              </div>
-
-              <div>
-                <input
-                  type="password"
-                  placeholder={
-                    provider === 'gemini'
-                      ? 'Dán mã Google Gemini API Key riêng (hoặc để trống để dùng key mặc định)'
-                      : 'Dán mã Anthropic Claude API Key (sk-ant...)'
-                  }
-                  value={apiKey}
-                  onChange={(e) => setApiKey(e.target.value)}
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800/80 text-sm text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                />
-
-                {provider === 'gemini' && (
-                  <p className="text-[11px] text-emerald-600 dark:text-emerald-400 mt-1.5 flex items-center gap-1 font-medium">
-                    <Check className="w-3.5 h-3.5" />
-                    {apiKey.trim()
-                      ? 'Đang dùng Gemini API Key riêng của bạn.'
-                      : 'Đang kích hoạt sẵn key Gemini mặc định của hệ thống.'}
-                  </p>
-                )}
-              </div>
-
-              <div className="flex items-center justify-between">
-                <button
-                  type="submit"
-                  className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-medium text-xs shadow-md shadow-indigo-600/20 transition flex items-center gap-1.5"
-                >
-                  {savedSuccess ? <Check className="w-4 h-4 text-emerald-300" /> : null}
-                  {savedSuccess ? 'Đã lưu thành công' : 'Lưu cấu hình AI'}
-                </button>
-                <span className="text-[11px] text-slate-400 flex items-center gap-1">
-                  <Shield className="w-3.5 h-3.5" /> Lưu an toàn tại Client
-                </span>
-              </div>
-            </form>
+            {isSyncConfigured && (
+              <button
+                onClick={handleAuth}
+                disabled={authBusy}
+                className="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white font-medium text-xs flex items-center gap-2 transition"
+              >
+                {userEmail ? <LogOut className="w-4 h-4" /> : <LogIn className="w-4 h-4" />}
+                {authBusy ? 'Đang xử lý...' : userEmail ? 'Đăng xuất' : 'Đăng nhập bằng Google'}
+              </button>
+            )}
           </section>
 
           <hr className="border-slate-200 dark:border-slate-800" />

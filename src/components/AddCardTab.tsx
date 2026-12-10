@@ -103,7 +103,7 @@ export const AddCardTab: React.FC<AddCardTabProps> = ({ onCardAdded, onOpenSetti
       } else if (!res.vi) {
         setNotification({
           type: 'error',
-          message: 'AI chưa cấu hình API Key. Bạn có thể tự điền các ô bên dưới hoặc vào Cài đặt để thêm API Key.',
+          message: 'AI chưa trả về nghĩa của từ. Bạn có thể tự điền các ô bên dưới.',
         });
       } else {
         setNotification({ type: 'success', message: 'AI đã thẩm định từ vựng và tự điền đầy đủ. Hãy kiểm tra lại trước khi lưu!' });
@@ -285,7 +285,7 @@ export const AddCardTab: React.FC<AddCardTabProps> = ({ onCardAdded, onOpenSetti
             onClick={onOpenSettings}
             className="text-xs text-indigo-600 dark:text-indigo-400 hover:underline flex items-center gap-1 font-medium"
           >
-            <HelpCircle className="w-3.5 h-3.5" /> Cài đặt AI
+            <HelpCircle className="w-3.5 h-3.5" /> Cài đặt
           </button>
         </div>
 

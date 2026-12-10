@@ -250,7 +250,7 @@ export const BatchImportSection: React.FC<BatchImportSectionProps> = ({ onCardsS
             onClick={onOpenSettings}
             className="text-xs text-indigo-600 dark:text-indigo-400 hover:underline flex items-center gap-1 font-medium"
           >
-            <HelpCircle className="w-3.5 h-3.5" /> Cài đặt AI
+            <HelpCircle className="w-3.5 h-3.5" /> Cài đặt
           </button>
         </div>
 

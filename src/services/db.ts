@@ -34,7 +34,7 @@ function sanitizeCategory(catValue: unknown): CardCategory {
   return 'Từ đơn';
 }
 
-function sanitizeCardRecord(record: unknown): Card | null {
+export function sanitizeCardRecord(record: unknown): Card | null {
   if (!isRecord(record)) return null;
 
   const term = typeof record.term === 'string' ? record.term.trim() : '';
