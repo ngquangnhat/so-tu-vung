@@ -36,6 +36,8 @@ const auth = getAuth(app);
 const fs = initializeFirestore(app, {
   localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }),
   ignoreUndefinedProperties: true,
+  // Falls back to long polling when streaming (WebChannel) is blocked by a proxy, VPN, antivirus or browser extension.
+  experimentalAutoDetectLongPolling: true,
 });
 
 let currentUid: string | null = null;
@@ -148,22 +150,39 @@ async function handleSnapshot(uid: string, snap: QuerySnapshot, isFirstServerSna
       await batch.commit();
     }
   }
+  // A snapshot served from the local cache says nothing about the server, so it must not look like a successful sync.
+  if (snap.metadata.fromCache) {
+    setStatus({ localCount: await db.cards.count() });
+    return;
+  }
   setStatus({ state: 'ok', message: '', lastSync: new Date().toISOString(), localCount: await db.cards.count() });
 }
 
-function startSync(uid: string): void {
+function startSync(uid: string, keepError = false): void {
   setStatus({
-    state: 'syncing',
-    message: '',
+    ...(keepError ? {} : { state: 'syncing' as const, message: '' }),
     dataUrl: `https://console.firebase.google.com/project/${firebaseConfig.projectId}/firestore/databases/-default-/data/~2Fusers~2F${uid}~2Fcards`,
   });
   let serverSeen = false;
   let chain = Promise.resolve();
+  const noServerTimer = setTimeout(() => {
+    if (!serverSeen) {
+      setStatus({
+        state: 'error',
+        message:
+          'Chưa nhận được phản hồi từ máy chủ Firestore sau 10 giây. Mạng, VPN, tường lửa/antivirus hoặc tiện ích chặn quảng cáo có thể đang chặn firestore.googleapis.com. Thử tắt tiện ích hoặc đổi mạng.',
+      });
+    }
+  }, 10000);
+  const stopTimer = () => clearTimeout(noServerTimer);
   // includeMetadataChanges: without it, an empty cached result confirmed by the server fires no second snapshot,
   // so the "upload cards that exist only on this device" step would never run.
-  stopSnapshot = onSnapshot(collection(fs, 'users', uid, 'cards'), { includeMetadataChanges: true }, (snap) => {
+  const unsubscribe = onSnapshot(collection(fs, 'users', uid, 'cards'), { includeMetadataChanges: true }, (snap) => {
     const isFirstServerSnapshot = !serverSeen && !snap.metadata.fromCache;
-    if (isFirstServerSnapshot) serverSeen = true;
+    if (isFirstServerSnapshot) {
+      serverSeen = true;
+      stopTimer();
+    }
     // Process snapshots one at a time so local writes stay in order.
     chain = chain
       .then(() => handleSnapshot(uid, snap, isFirstServerSnapshot))
@@ -173,8 +192,13 @@ function startSync(uid: string): void {
       });
   }, (err) => {
     console.error('Sync listener failed', err);
+    stopTimer();
     setStatus({ state: 'error', message: describeError(err) });
   });
+  stopSnapshot = () => {
+    stopTimer();
+    unsubscribe();
+  };
 }
 
 /** Manual "sync now": restart the listener and force a read from the server (not the local cache). */
@@ -201,6 +225,8 @@ export async function resyncNow(): Promise<void> {
   } catch (err: unknown) {
     console.error('Manual sync failed', err);
     setStatus({ state: 'error', message: describeError(err) });
+    startSync(uid, true); // keep listening, but do not wipe the error the user needs to see
+    return;
   }
   startSync(uid);
 }
