@@ -28,7 +28,7 @@ import {
 } from 'firebase/firestore';
 import type { Transaction } from 'dexie';
 import { db, sanitizeCardRecord } from './db';
-import { firebaseConfig } from './syncConfig';
+import { firebaseConfig, firestoreDatabaseId } from './syncConfig';
 import type { Card } from '../types/card';
 
 const app = initializeApp(firebaseConfig);
@@ -38,7 +38,7 @@ const fs = initializeFirestore(app, {
   ignoreUndefinedProperties: true,
   // Falls back to long polling when streaming (WebChannel) is blocked by a proxy, VPN, antivirus or browser extension.
   experimentalAutoDetectLongPolling: true,
-});
+}, firestoreDatabaseId);
 
 let currentUid: string | null = null;
 let stopSnapshot: Unsubscribe | null = null;
@@ -161,7 +161,7 @@ async function handleSnapshot(uid: string, snap: QuerySnapshot, isFirstServerSna
 function startSync(uid: string, keepError = false): void {
   setStatus({
     ...(keepError ? {} : { state: 'syncing' as const, message: '' }),
-    dataUrl: `https://console.firebase.google.com/project/${firebaseConfig.projectId}/firestore/databases/-default-/data/~2Fusers~2F${uid}~2Fcards`,
+    dataUrl: `https://console.firebase.google.com/project/${firebaseConfig.projectId}/firestore/databases/${firestoreDatabaseId === '(default)' ? '-default-' : firestoreDatabaseId}/data/~2Fusers~2F${uid}~2Fcards`,
   });
   let serverSeen = false;
   let chain = Promise.resolve();
