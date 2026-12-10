@@ -1,7 +1,10 @@
-// Vercel serverless route: proxies the two AI tasks to the Claude API so the key never reaches the browser.
-// Env: ANTHROPIC_API_KEY (required), CLAUDE_MODEL (optional, default claude-opus-5-5).
+// Vercel serverless route: proxies the two AI tasks to the Gemini API so the key never reaches the browser.
+// Env: GEMINI_API_KEY (required), GEMINI_MODEL (optional, tried first before the fallbacks below).
 
 const env = (globalThis as unknown as { process: { env: Record<string, string | undefined> } }).process.env;
+
+// Free-tier friendly models, tried in order when one is missing, rate-limited or overloaded.
+const FALLBACK_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-3.8-flash', 'gemini-3.6-flash'];
 
 const MAX_TERM = 120;
 const MAX_TEXT = 600;
@@ -87,8 +90,8 @@ Trả về DUY NHẤT một chuỗi JSON thuần túy (không bọc trong \`\`\`
 }
 
 export async function POST(request: Request): Promise<Response> {
-  const apiKey = env.ANTHROPIC_API_KEY;
-  if (!apiKey) return json(503, { error: 'Máy chủ chưa cấu hình ANTHROPIC_API_KEY.' });
+  const apiKey = env.GEMINI_API_KEY;
+  if (!apiKey) return json(503, { error: 'Máy chủ chưa cấu hình GEMINI_API_KEY.' });
 
   let body: unknown;
   try {
@@ -100,34 +103,44 @@ export async function POST(request: Request): Promise<Response> {
   if (!req) return json(400, { error: 'Thiếu hoặc sai dữ liệu đầu vào.' });
 
   const prompt = req.task === 'analyze' ? analyzePrompt(req.term) : evaluatePrompt(req.term, req.vi, req.sentence);
+  const models = [...new Set([env.GEMINI_MODEL, ...FALLBACK_MODELS].filter((m): m is string => Boolean(m)))];
+  let lastError = 'không có chi tiết';
 
-  try {
-    const upstream = await fetch('https://api.anthropic.com/v1/messages', {
-      method: 'POST',
-      headers: {
-        'x-api-key': apiKey,
-        'anthropic-version': '2023-06-01',
-        'content-type': 'application/json',
-      },
-      body: JSON.stringify({
-        model: env.CLAUDE_MODEL || 'claude-opus-5-5',
-        max_tokens: req.task === 'analyze' ? 1000 : 600,
-        messages: [{ role: 'user', content: prompt }],
-      }),
-    });
+  for (const model of models) {
+    try {
+      const upstream = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+        method: 'POST',
+        headers: { 'x-goog-api-key': apiKey, 'content-type': 'application/json' },
+        body: JSON.stringify({
+          contents: [{ parts: [{ text: prompt }] }],
+          generationConfig: { responseMimeType: 'application/json', temperature: req.task === 'analyze' ? 0.2 : 0.3 },
+        }),
+      });
 
-    if (!upstream.ok) {
-      // Log details server-side only; never echo upstream errors (may include account info) to the client.
-      console.error('Claude API error', upstream.status, await upstream.text());
-      return json(502, { error: `Claude API lỗi (${upstream.status}). Vui lòng thử lại sau.` });
+      if (!upstream.ok) {
+        const raw = await upstream.text();
+        console.error('Gemini API error', model, upstream.status, raw);
+        let detail = '';
+        try {
+          detail = ((JSON.parse(raw) as { error?: { message?: string } }).error?.message ?? '').slice(0, 300);
+        } catch {
+          // non-JSON error body
+        }
+        lastError = `${model} (${upstream.status}): ${detail || 'không có chi tiết'}`;
+        // Model missing / quota / overloaded: try the next model. Anything else (bad key, bad request) will not improve.
+        if ([404, 429, 500, 502, 503, 504].includes(upstream.status)) continue;
+        break;
+      }
+
+      const data = (await upstream.json()) as { candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }> };
+      const text = data.candidates?.[0]?.content?.parts?.map((part) => part.text ?? '').join('') ?? '';
+      if (text) return json(200, { text });
+      lastError = `${model}: không trả về nội dung`;
+    } catch (err: unknown) {
+      console.error('Gemini API request failed', model, err);
+      lastError = `${model}: không thể kết nối`;
     }
-
-    const data = (await upstream.json()) as { content?: Array<{ type?: string; text?: string }> };
-    const text = data.content?.find((block) => block.type === 'text')?.text ?? '';
-    if (!text) return json(502, { error: 'Claude không trả về nội dung.' });
-    return json(200, { text });
-  } catch (err: unknown) {
-    console.error('Claude API request failed', err);
-    return json(502, { error: 'Không thể kết nối Claude API.' });
   }
+
+  return json(502, { error: `Gemini API lỗi: ${lastError}` });
 }

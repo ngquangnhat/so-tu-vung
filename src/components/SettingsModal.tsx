@@ -116,7 +116,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, o
 
         <div className="p-6 space-y-6 max-h-[80vh] overflow-y-auto">
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            AI (tự điền & chấm bài viết) chạy qua máy chủ bằng Claude, bạn không cần nhập API key.
+            AI (tự điền & chấm bài viết) chạy qua máy chủ bằng Gemini, bạn không cần nhập API key.
           </p>
 
           {/* Account & cloud sync */}

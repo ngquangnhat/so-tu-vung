@@ -3,7 +3,7 @@ import { CardCategory, CARD_CATEGORIES } from '../types/card';
 // Old builds stored a user API key here; AI now runs server-side via /api/ai, so drop it.
 if (typeof localStorage !== 'undefined') localStorage.removeItem('vocab_ai_settings');
 
-/** Calls the serverless Claude proxy and returns the raw model text. */
+/** Calls the serverless Gemini proxy and returns the raw model text. */
 async function callAI(body: Record<string, string>): Promise<string> {
   if (typeof navigator !== 'undefined' && !navigator.onLine) {
     throw new Error('Đang offline. AI cần kết nối mạng, bạn vẫn có thể tự điền và ôn tập bình thường.');
