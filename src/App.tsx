@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { BookOpen, PlusCircle, Library } from 'lucide-react';
 import { Header } from './components/Header';
+import { LoginGate, type LoginGateMode } from './components/LoginGate';
 import { SettingsModal } from './components/SettingsModal';
 import { ReviewTab } from './components/ReviewTab';
 import { AddCardTab } from './components/AddCardTab';
@@ -10,21 +11,35 @@ import { ReviewSession } from './components/ReviewSession';
 import { db, seedInitialCardsIfEmpty } from './services/db';
 import { isSyncConfigured } from './services/syncConfig';
 import { isDueToday } from './services/srs';
-import { Card, ReviewMode, MASTERED_BOX_THRESHOLD } from './types/card';
+import { Card, ReviewMode, MASTERED_BOX_THRESHOLD, getErrorMessage } from './types/card';
 import { getStreakInfo, StreakData } from './services/streak';
 import { isSoundEnabled, setSoundEnabled } from './services/sound';
+import type { AuthSnapshot, SyncStatus } from './services/sync';
 
 type ActiveTab = 'review' | 'add' | 'library';
 
-export const App: React.FC = () => {
-  const [darkMode, setDarkMode] = useState<boolean>(() => {
-    return (
-      localStorage.getItem('vocab_theme') === 'dark' ||
-      (!('vocab_theme' in localStorage) &&
-        window.matchMedia('(prefers-color-scheme: dark)').matches)
-    );
-  });
+const THEME_STORAGE_KEY = 'vocab_theme';
+const THEME_DARK_VALUE = 'dark';
+const THEME_LIGHT_VALUE = 'light';
+const INITIAL_AUTH_SNAPSHOT: AuthSnapshot = {
+  status: 'checking',
+  user: null,
+  redirectErrorMessage: null,
+};
 
+function readInitialDarkMode(): boolean {
+  try {
+    const savedTheme = localStorage.getItem(THEME_STORAGE_KEY);
+    if (savedTheme === THEME_DARK_VALUE) return true;
+    if (savedTheme === THEME_LIGHT_VALUE) return false;
+  } catch {
+    // Ignore storage access errors in restricted browsing contexts.
+  }
+  return window.matchMedia('(prefers-color-scheme: dark)').matches;
+}
+
+export const App: React.FC = () => {
+  const [darkMode, setDarkMode] = useState<boolean>(readInitialDarkMode);
   const [activeTab, setActiveTab] = useState<ActiveTab>('review');
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
 
@@ -33,6 +48,12 @@ export const App: React.FC = () => {
 
   // Streak state
   const [streak, setStreak] = useState<StreakData>(getStreakInfo);
+
+  // Auth-first gate & cloud sync state (active when Firebase env vars are configured)
+  const [authSnapshot, setAuthSnapshot] = useState<AuthSnapshot>(INITIAL_AUTH_SNAPSHOT);
+  const [syncLoadError, setSyncLoadError] = useState<string | null>(null);
+  const [syncInfo, setSyncInfo] = useState<SyncStatus | null>(null);
+  const [syncLoadAttempt, setSyncLoadAttempt] = useState(0);
 
   // Active review session state
   const [activeReviewSession, setActiveReviewSession] = useState<{
@@ -45,37 +66,106 @@ export const App: React.FC = () => {
   useEffect(() => {
     if (darkMode) {
       document.documentElement.classList.add('dark');
-      localStorage.setItem('vocab_theme', 'dark');
     } else {
       document.documentElement.classList.remove('dark');
-      localStorage.setItem('vocab_theme', 'light');
+    }
+    try {
+      localStorage.setItem(
+        THEME_STORAGE_KEY,
+        darkMode ? THEME_DARK_VALUE : THEME_LIGHT_VALUE,
+      );
+    } catch {
+      // Ignore storage write errors in restricted browsing contexts.
     }
   }, [darkMode]);
 
   // Safely initialize database and ensure sample cards are removed
   useEffect(() => {
-    seedInitialCardsIfEmpty().catch((err: unknown) => {
-      console.error('Failed to initialize database', err);
+    seedInitialCardsIfEmpty().catch((initError: unknown) => {
+      console.error('Failed to initialize database', initError);
     });
-    // Starts Google sign-in state + cloud sync (separate chunk, only when Firebase is configured).
-    if (isSyncConfigured) {
-      import('./services/sync').catch((err: unknown) => console.error('Failed to load sync', err));
-    }
   }, []);
+
+  // Load Google auth & cloud sync lazily when Firebase is configured
+  useEffect(() => {
+    if (!isSyncConfigured) return;
+    let isEffectActive = true;
+    let unsubscribeAuth: (() => void) | undefined;
+    let unsubscribeStatus: (() => void) | undefined;
+
+    setSyncLoadError(null);
+    import('./services/sync')
+      .then((syncModule) => {
+        if (!isEffectActive) return;
+        unsubscribeAuth = syncModule.onAuthSnapshot(setAuthSnapshot);
+        unsubscribeStatus = syncModule.onSyncStatus(setSyncInfo);
+      })
+      .catch((loadError: unknown) => {
+        if (!isEffectActive) return;
+        console.error('Failed to load sync', loadError);
+        setSyncLoadError(
+          'Không thể tải dịch vụ đăng nhập & đồng bộ: ' + getErrorMessage(loadError),
+        );
+      });
+
+    return () => {
+      isEffectActive = false;
+      unsubscribeAuth?.();
+      unsubscribeStatus?.();
+    };
+  }, [syncLoadAttempt]);
+
+  const authenticatedUserId =
+    authSnapshot.status === 'authenticated' ? authSnapshot.user?.userId ?? null : null;
+
+  // Clear open overlays/sessions whenever auth exits authenticated state or switches account
+  useEffect(() => {
+    if (!isSyncConfigured) return;
+    setIsSettingsOpen(false);
+    setActiveReviewSession(null);
+  }, [authenticatedUserId]);
 
   // Refresh streak on mount and tab switch
   useEffect(() => {
     setStreak(getStreakInfo());
   }, [activeTab, activeReviewSession]);
 
+  // Reactive live query from Dexie IndexedDB (called unconditionally per Rules of Hooks)
+  const cards = useLiveQuery(() => db.cards.toArray(), []) || [];
+
   const handleToggleSound = () => {
-    const next = !soundEnabled;
-    setSoundEnabledState(next);
-    setSoundEnabled(next);
+    const nextSoundEnabled = !soundEnabled;
+    setSoundEnabledState(nextSoundEnabled);
+    setSoundEnabled(nextSoundEnabled);
   };
 
-  // Reactive live query from Dexie IndexedDB
-  const cards = useLiveQuery(() => db.cards.toArray(), []) || [];
+  const handleLoginGateSignIn = async () => {
+    const syncModule = await import('./services/sync');
+    await syncModule.signInWithGoogle();
+  };
+
+  const handleRetrySyncLoad = () => {
+    setSyncLoadError(null);
+    setSyncLoadAttempt((previousAttempt) => previousAttempt + 1);
+  };
+
+  if (isSyncConfigured && authSnapshot.status !== 'authenticated') {
+    const gateMode: LoginGateMode = syncLoadError
+      ? 'load-error'
+      : authSnapshot.status === 'checking'
+        ? 'checking'
+        : 'unauthenticated';
+    return (
+      <LoginGate
+        mode={gateMode}
+        isDarkMode={darkMode}
+        onToggleDarkMode={() => setDarkMode((previousDarkMode) => !previousDarkMode)}
+        errorMessage={syncLoadError ?? authSnapshot.redirectErrorMessage}
+        onSignIn={handleLoginGateSignIn}
+        onRetryLoad={handleRetrySyncLoad}
+      />
+    );
+  }
 
   // Metrics
   const dueTodayCount = cards.filter((card) => isDueToday(card.due)).length;
@@ -104,6 +194,8 @@ export const App: React.FC = () => {
         streak={streak}
         soundEnabled={soundEnabled}
         onToggleSound={handleToggleSound}
+        authUser={isSyncConfigured ? authSnapshot.user : null}
+        syncInfo={isSyncConfigured ? syncInfo : null}
       />
 
       {/* Main Content Area */}
@@ -126,11 +218,10 @@ export const App: React.FC = () => {
               <nav className="w-full sm:w-auto grid grid-cols-3 sm:inline-flex p-1 sm:p-1.5 rounded-2xl bg-slate-200/80 dark:bg-slate-900 border border-slate-300/50 dark:border-slate-800 shadow-inner">
                 <button
                   onClick={() => setActiveTab('review')}
-                  className={`px-2 sm:px-5 py-2 sm:py-2.5 rounded-xl font-bold text-[11px] sm:text-xs flex items-center justify-center gap-1.5 sm:gap-2 transition-all ${
-                    activeTab === 'review'
+                  className={`px-2 sm:px-5 py-2 sm:py-2.5 rounded-xl font-bold text-[11px] sm:text-xs flex items-center justify-center gap-1.5 sm:gap-2 transition-all ${activeTab === 'review'
                       ? 'bg-white dark:bg-slate-800 text-indigo-600 dark:text-indigo-400 shadow-md'
                       : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-                  }`}
+                    }`}
                 >
                   <BookOpen className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
                   <span className="truncate">Ôn Tập</span>
@@ -143,11 +234,10 @@ export const App: React.FC = () => {
 
                 <button
                   onClick={() => setActiveTab('add')}
-                  className={`px-2 sm:px-5 py-2 sm:py-2.5 rounded-xl font-bold text-[11px] sm:text-xs flex items-center justify-center gap-1.5 sm:gap-2 transition-all ${
-                    activeTab === 'add'
+                  className={`px-2 sm:px-5 py-2 sm:py-2.5 rounded-xl font-bold text-[11px] sm:text-xs flex items-center justify-center gap-1.5 sm:gap-2 transition-all ${activeTab === 'add'
                       ? 'bg-white dark:bg-slate-800 text-indigo-600 dark:text-indigo-400 shadow-md'
                       : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-                  }`}
+                    }`}
                 >
                   <PlusCircle className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
                   <span className="truncate">
@@ -157,11 +247,10 @@ export const App: React.FC = () => {
 
                 <button
                   onClick={() => setActiveTab('library')}
-                  className={`px-2 sm:px-5 py-2 sm:py-2.5 rounded-xl font-bold text-[11px] sm:text-xs flex items-center justify-center gap-1.5 sm:gap-2 transition-all ${
-                    activeTab === 'library'
+                  className={`px-2 sm:px-5 py-2 sm:py-2.5 rounded-xl font-bold text-[11px] sm:text-xs flex items-center justify-center gap-1.5 sm:gap-2 transition-all ${activeTab === 'library'
                       ? 'bg-white dark:bg-slate-800 text-indigo-600 dark:text-indigo-400 shadow-md'
                       : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-                  }`}
+                    }`}
                 >
                   <Library className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
                   <span className="truncate">
@@ -189,7 +278,7 @@ export const App: React.FC = () => {
             )}
 
             {activeTab === 'library' && (
-              <LibraryTab cards={cards} onCardDeleted={() => {}} />
+              <LibraryTab cards={cards} onCardDeleted={() => { }} />
             )}
           </div>
         )}
@@ -199,7 +288,9 @@ export const App: React.FC = () => {
       <SettingsModal
         isOpen={isSettingsOpen}
         onClose={() => setIsSettingsOpen(false)}
-        onDataChanged={() => {}}
+        onDataChanged={() => { }}
+        authUser={isSyncConfigured ? authSnapshot.user : null}
+        syncInfo={isSyncConfigured ? syncInfo : null}
       />
     </div>
   );

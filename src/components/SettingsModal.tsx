@@ -1,21 +1,127 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { X, Key, Download, Upload, AlertTriangle, Cloud, LogIn, LogOut, RefreshCw } from 'lucide-react';
 import { exportCardsToJson, importCardsFromJson } from '../services/db';
 import { getErrorMessage } from '../types/card';
 import { isSyncConfigured } from '../services/syncConfig';
+import type { AuthUser, SyncStatus } from '../services/sync';
 
 interface SettingsModalProps {
   isOpen: boolean;
   onClose: () => void;
   onDataChanged: () => void;
+  authUser?: AuthUser | null;
+  syncInfo?: SyncStatus | null;
 }
 
-export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, onDataChanged }) => {
-  const [statusMessage, setStatusMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+const BACKUP_DATE_SLICE_LENGTH = 10;
 
-  const [userEmail, setUserEmail] = useState<string | null>(null);
-  const [authBusy, setAuthBusy] = useState(false);
-  const [syncInfo, setSyncInfo] = useState<{ state: string; message: string; lastSync: string | null; remoteCount: number; localCount: number; projectId: string; verifiedRemoteCount: number | null; dataUrl: string } | null>(null);
+function getSyncBannerClass(syncState: SyncStatus['state']): string {
+  if (syncState === 'error') {
+    return 'bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800';
+  }
+  if (syncState === 'offline') {
+    return 'bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800';
+  }
+  return 'bg-slate-50 dark:bg-slate-800/60 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700';
+}
+
+function renderSyncStatusContent(syncInfo: SyncStatus): React.ReactNode {
+  const diagnosticMeta = `Project: ${syncInfo.projectId || 'chưa rõ'} • DB: ${syncInfo.databaseId}`;
+  const pendingSuffix =
+    syncInfo.pendingCount > 0 ? ` • Chờ đồng bộ: ${syncInfo.pendingCount} thay đổi` : '';
+  const diagnosticLine = `${diagnosticMeta}${pendingSuffix}`;
+
+  if (syncInfo.state === 'error') {
+    return (
+      <div className="space-y-1">
+        <p>{`Lỗi đồng bộ: ${syncInfo.message}`}</p>
+        <p className="opacity-80 text-[11px]">{diagnosticLine}</p>
+      </div>
+    );
+  }
+
+  if (syncInfo.state === 'offline') {
+    return (
+      <div className="space-y-1">
+        <p>
+          {syncInfo.message ||
+            'Đang ngoại tuyến. Thay đổi trên máy đã được lưu và sẽ tự đồng bộ khi có mạng lại.'}
+        </p>
+        <p className="opacity-80 text-[11px]">
+          {syncInfo.pendingCount > 0
+            ? `Đang chờ đồng bộ ${syncInfo.pendingCount} thay đổi khi có mạng lại.`
+            : 'Không có thay đổi nào đang chờ đồng bộ.'}
+        </p>
+        <p className="opacity-80 text-[11px]">{diagnosticMeta}</p>
+      </div>
+    );
+  }
+
+  if (syncInfo.state === 'syncing') {
+    return (
+      <div className="space-y-1">
+        <p>
+          {syncInfo.pendingCount > 0
+            ? `Đang đồng bộ (${syncInfo.pendingCount} thay đổi)...`
+            : 'Đang đồng bộ...'}
+        </p>
+        <p className="opacity-80 text-[11px]">{diagnosticLine}</p>
+      </div>
+    );
+  }
+
+  if (syncInfo.state === 'ok' && syncInfo.lastSync) {
+    const verifiedSuffix =
+      syncInfo.verifiedRemoteCount !== null
+        ? ` • Kiểm tra lại từ máy chủ: ${syncInfo.verifiedRemoteCount} thẻ`
+        : '';
+    return (
+      <div className="space-y-1">
+        <p>
+          {`Đã đồng bộ lúc ${new Date(syncInfo.lastSync).toLocaleTimeString('vi-VN')} • Trên máy: ${syncInfo.localCount} thẻ • Trên đám mây: ${syncInfo.remoteCount} thẻ${verifiedSuffix}.`}
+        </p>
+        <p className="opacity-80 text-[11px]">{diagnosticLine}</p>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-1">
+      <p>Chưa đồng bộ lần nào.</p>
+      <p className="opacity-80 text-[11px]">{diagnosticLine}</p>
+    </div>
+  );
+}
+
+export const SettingsModal: React.FC<SettingsModalProps> = ({
+  isOpen,
+  onClose,
+  onDataChanged,
+  authUser,
+  syncInfo,
+}) => {
+  const [statusMessage, setStatusMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [localAuthUser, setLocalAuthUser] = useState<AuthUser | null>(null);
+  const [localSyncInfo, setLocalSyncInfo] = useState<SyncStatus | null>(null);
+  const [isAuthBusy, setIsAuthBusy] = useState(false);
+  const [isResyncBusy, setIsResyncBusy] = useState(false);
+  const isAuthInFlightRef = useRef(false);
+  const isResyncInFlightRef = useRef(false);
+  const isMountedRef = useRef(true);
+
+  const hasManagedAuth = authUser !== undefined;
+  const hasManagedSync = syncInfo !== undefined;
+  const effectiveAuthUser = hasManagedAuth ? authUser : localAuthUser;
+  const effectiveSyncInfo = hasManagedSync ? syncInfo : localSyncInfo;
+  const accountLabel =
+    effectiveAuthUser?.email ?? effectiveAuthUser?.displayName ?? effectiveAuthUser?.userId ?? null;
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (isOpen) {
@@ -24,53 +130,103 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, o
   }, [isOpen]);
 
   useEffect(() => {
-    if (!isOpen || !isSyncConfigured) return;
+    if (!isOpen || !isSyncConfigured || (hasManagedAuth && hasManagedSync)) return;
     let unsubscribe: (() => void) | undefined;
-    let cancelled = false;
+    let isEffectActive = true;
     import('../services/sync')
-      .then((sync) => {
-        if (cancelled) return;
-        const offUser = sync.onUserChange((user) => setUserEmail(user ? user.email ?? user.uid : null));
-        const offStatus = sync.onSyncStatus(setSyncInfo);
+      .then((syncModule) => {
+        if (!isEffectActive) return;
+        const offAuth = hasManagedAuth
+          ? undefined
+          : syncModule.onAuthSnapshot((authState) => setLocalAuthUser(authState.user));
+        const offStatus = hasManagedSync ? undefined : syncModule.onSyncStatus(setLocalSyncInfo);
         unsubscribe = () => {
-          offUser();
-          offStatus();
+          offAuth?.();
+          offStatus?.();
         };
       })
-      .catch((err: unknown) => setStatusMessage({ type: 'error', text: 'Không tải được đồng bộ: ' + getErrorMessage(err) }));
+      .catch((loadError: unknown) => {
+        if (!isEffectActive) return;
+        setStatusMessage({
+          type: 'error',
+          text: 'Không tải được đồng bộ: ' + getErrorMessage(loadError),
+        });
+      });
     return () => {
-      cancelled = true;
+      isEffectActive = false;
       unsubscribe?.();
     };
-  }, [isOpen]);
+  }, [isOpen, hasManagedAuth, hasManagedSync]);
 
   if (!isOpen) return null;
 
   const handleAuth = async () => {
-    setAuthBusy(true);
+    if (isAuthInFlightRef.current || isResyncInFlightRef.current) return;
+    isAuthInFlightRef.current = true;
+    setIsAuthBusy(true);
+    const isSigningOut = Boolean(effectiveAuthUser);
+    const actionErrorPrefix = isSigningOut ? 'Lỗi đăng xuất: ' : 'Lỗi đăng nhập: ';
+    let loadedSyncModule: typeof import('../services/sync') | null = null;
     try {
-      const sync = await import('../services/sync');
-      if (userEmail) {
-        await sync.signOutUser();
-        setStatusMessage({ type: 'success', text: 'Đã đăng xuất. Từ vựng vẫn còn trên máy này.' });
+      loadedSyncModule = await import('../services/sync');
+      if (isSigningOut) {
+        await loadedSyncModule.signOutUser();
+        if (isMountedRef.current) {
+          setStatusMessage({
+            type: 'success',
+            text: 'Đã đăng xuất và quay lại màn hình đăng nhập.',
+          });
+        }
       } else {
-        await sync.signInWithGoogle();
-        setStatusMessage({ type: 'success', text: 'Đã đăng nhập. Từ vựng sẽ tự đồng bộ giữa các thiết bị.' });
+        await loadedSyncModule.signInWithGoogle();
+        if (isMountedRef.current) {
+          setStatusMessage({
+            type: 'success',
+            text: 'Đã đăng nhập. Từ vựng sẽ tự đồng bộ giữa các thiết bị.',
+          });
+        }
       }
     } catch (error: unknown) {
-      setStatusMessage({ type: 'error', text: 'Lỗi đăng nhập: ' + getErrorMessage(error) });
+      if (isMountedRef.current) {
+        const formattedError =
+          !isSigningOut && loadedSyncModule
+            ? loadedSyncModule.formatGoogleAuthError(error)
+            : getErrorMessage(error);
+        setStatusMessage({
+          type: 'error',
+          text: `${actionErrorPrefix}${formattedError}`,
+        });
+      }
     } finally {
-      setAuthBusy(false);
+      isAuthInFlightRef.current = false;
+      if (isMountedRef.current) {
+        setIsAuthBusy(false);
+      }
     }
   };
 
   const handleResync = async () => {
-    setAuthBusy(true);
+    if (
+      isResyncInFlightRef.current ||
+      isAuthInFlightRef.current ||
+      effectiveSyncInfo?.state === 'syncing'
+    ) {
+      return;
+    }
+    isResyncInFlightRef.current = true;
+    setIsResyncBusy(true);
     try {
-      const sync = await import('../services/sync');
-      await sync.resyncNow();
+      const syncModule = await import('../services/sync');
+      await syncModule.resyncNow();
+    } catch (error: unknown) {
+      if (isMountedRef.current) {
+        setStatusMessage({ type: 'error', text: 'Lỗi đồng bộ: ' + getErrorMessage(error) });
+      }
     } finally {
-      setAuthBusy(false);
+      isResyncInFlightRef.current = false;
+      if (isMountedRef.current) {
+        setIsResyncBusy(false);
+      }
     }
   };
 
@@ -81,7 +237,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, o
       const url = URL.createObjectURL(blob);
       const anchor = document.createElement('a');
       anchor.href = url;
-      anchor.download = `so-tu-vung-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      anchor.download = `so-tu-vung-backup-${new Date().toISOString().slice(0, BACKUP_DATE_SLICE_LENGTH)}.json`;
       anchor.click();
       URL.revokeObjectURL(url);
       setStatusMessage({ type: 'success', text: 'Đã xuất file sao lưu thành công!' });
@@ -90,15 +246,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, o
     }
   };
 
-  const handleImport = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
+  const handleImport = (changeEvent: React.ChangeEvent<HTMLInputElement>) => {
+    const file = changeEvent.target.files?.[0];
     if (!file) return;
 
     const reader = new FileReader();
 
-    reader.onload = async (event) => {
+    reader.onload = async (loadEvent) => {
       try {
-        const text = typeof event.target?.result === 'string' ? event.target.result : '';
+        const text = typeof loadEvent.target?.result === 'string' ? loadEvent.target.result : '';
         const count = await importCardsFromJson(text);
         setStatusMessage({ type: 'success', text: `Đã nhập thành công ${count} thẻ từ vựng vào sổ!` });
         onDataChanged();
@@ -112,8 +268,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, o
     };
 
     reader.readAsText(file);
-    e.target.value = '';
+    changeEvent.target.value = '';
   };
+
+  const isAuthActionBusy = isAuthBusy || isResyncBusy;
+  const isResyncActionBusy = isResyncBusy || isAuthBusy || effectiveSyncInfo?.state === 'syncing';
+  const isSyncAnimating = isResyncBusy || effectiveSyncInfo?.state === 'syncing';
+  const hasOfflinePendingOnSignOut =
+    Boolean(effectiveAuthUser) &&
+    effectiveSyncInfo?.state === 'offline' &&
+    effectiveSyncInfo.pendingCount > 0;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm animate-fadeIn">
@@ -124,7 +288,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, o
             <h2 className="font-bold text-slate-900 dark:text-white text-base">Cài Đặt Ứng Dụng</h2>
           </div>
           <button
+            type="button"
             onClick={onClose}
+            aria-label="Đóng cài đặt"
             className="p-1 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
           >
             <X className="w-5 h-5" />
@@ -145,43 +311,43 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, o
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
                 {!isSyncConfigured
                   ? 'Đồng bộ chưa được cấu hình trên máy chủ (thiếu biến môi trường Firebase).'
-                  : userEmail
-                  ? `Đang đăng nhập: ${userEmail}. Từ vựng và tiến độ tự đồng bộ giữa các thiết bị, kể cả khi học offline.`
-                  : 'Đăng nhập bằng Google để tự đồng bộ từ vựng giữa điện thoại và máy tính. Từ vựng hiện có trên máy sẽ được chuyển lên tài khoản.'}
+                  : accountLabel
+                    ? `Đang đăng nhập: ${accountLabel}. Từ vựng và tiến độ tự đồng bộ giữa các thiết bị, kể cả khi học offline. Đăng xuất sẽ quay về màn hình đăng nhập.`
+                    : 'Đăng nhập bằng Google để tự đồng bộ từ vựng giữa điện thoại và máy tính. Từ vựng hiện có trên máy sẽ được chuyển lên tài khoản.'}
               </p>
             </div>
+            {hasOfflinePendingOnSignOut && effectiveSyncInfo && (
+              <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-300 text-xs font-medium">
+                {`Bạn có ${effectiveSyncInfo.pendingCount} thay đổi chưa đồng bộ khi ngoại tuyến. Nếu đăng xuất lúc này, các thay đổi vẫn được giữ an toàn khi đăng nhập lại đúng tài khoản này.`}
+              </div>
+            )}
             {isSyncConfigured && (
               <button
+                type="button"
                 onClick={handleAuth}
-                disabled={authBusy}
+                disabled={isAuthActionBusy}
                 className="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white font-medium text-xs flex items-center gap-2 transition"
               >
-                {userEmail ? <LogOut className="w-4 h-4" /> : <LogIn className="w-4 h-4" />}
-                {authBusy ? 'Đang xử lý...' : userEmail ? 'Đăng xuất' : 'Đăng nhập bằng Google'}
+                {effectiveAuthUser ? <LogOut className="w-4 h-4" /> : <LogIn className="w-4 h-4" />}
+                {isAuthBusy
+                  ? 'Đang xử lý...'
+                  : effectiveAuthUser
+                    ? 'Đăng xuất'
+                    : 'Đăng nhập bằng Google'}
               </button>
             )}
-            {isSyncConfigured && userEmail && syncInfo && (
+            {isSyncConfigured && effectiveAuthUser && effectiveSyncInfo && (
               <div className="space-y-2">
                 <div
-                  className={`p-3 rounded-xl text-xs font-medium border ${
-                    syncInfo.state === 'error'
-                      ? 'bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800'
-                      : 'bg-slate-50 dark:bg-slate-800/60 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
-                  }`}
+                  className={`p-3 rounded-xl text-xs font-medium border ${getSyncBannerClass(
+                    effectiveSyncInfo.state,
+                  )}`}
                 >
-                  {syncInfo.state === 'error'
-                    ? `Lỗi đồng bộ: ${syncInfo.message}`
-                    : syncInfo.state === 'syncing'
-                    ? 'Đang đồng bộ...'
-                    : syncInfo.lastSync
-                    ? `Đã đồng bộ lúc ${new Date(syncInfo.lastSync).toLocaleTimeString('vi-VN')}. Trên máy: ${syncInfo.localCount} thẻ, trên đám mây lúc kết nối: ${syncInfo.remoteCount} thẻ.${
-                        syncInfo.verifiedRemoteCount !== null ? ` Kiểm tra lại từ máy chủ: ${syncInfo.verifiedRemoteCount} thẻ.` : ''
-                      } Project: ${syncInfo.projectId}.`
-                    : 'Chưa đồng bộ lần nào.'}
+                  {renderSyncStatusContent(effectiveSyncInfo)}
                 </div>
-                {syncInfo.dataUrl && (
+                {effectiveSyncInfo.dataUrl && (
                   <a
-                    href={syncInfo.dataUrl}
+                    href={effectiveSyncInfo.dataUrl}
                     target="_blank"
                     rel="noreferrer"
                     className="block text-xs text-indigo-600 dark:text-indigo-400 hover:underline"
@@ -190,11 +356,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, o
                   </a>
                 )}
                 <button
+                  type="button"
                   onClick={handleResync}
-                  disabled={authBusy}
+                  disabled={isResyncActionBusy}
                   className="px-4 py-2 rounded-xl border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-60 text-slate-700 dark:text-slate-200 font-medium text-xs flex items-center gap-2 transition"
                 >
-                  <RefreshCw className="w-4 h-4 text-indigo-500" /> Đồng bộ ngay
+                  <RefreshCw
+                    className={`w-4 h-4 text-indigo-500 ${isSyncAnimating ? 'animate-spin' : ''}`}
+                  />{' '}
+                  {isSyncAnimating ? 'Đang đồng bộ...' : 'Đồng bộ ngay'}
                 </button>
               </div>
             )}
@@ -215,6 +385,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, o
 
             <div className="flex flex-wrap gap-3">
               <button
+                type="button"
                 onClick={handleExport}
                 className="px-4 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 font-medium text-xs flex items-center gap-2 transition"
               >
@@ -231,11 +402,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, o
 
             {statusMessage && (
               <div
-                className={`p-3 rounded-xl text-xs font-medium border ${
-                  statusMessage.type === 'success'
+                className={`p-3 rounded-xl text-xs font-medium border ${statusMessage.type === 'success'
                     ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
                     : 'bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800'
-                }`}
+                  }`}
               >
                 {statusMessage.text}
               </div>

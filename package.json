@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "tsc && vite build",
     "preview": "vite preview",
-    "test": "tsx src/services/srs.test.mjs"
+    "test": "tsx src/services/srs.test.mjs && tsx src/services/syncReconcile.test.mjs"
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.3.5",
