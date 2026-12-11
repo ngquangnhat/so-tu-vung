@@ -35,21 +35,24 @@ const FEATURE_HIGHLIGHTS: readonly FeatureHighlight[] = [
     id: 'multi-device-sync',
     icon: Cloud,
     iconClassName: 'text-indigo-600 dark:text-indigo-400',
-    text: 'Đồng bộ đa thiết bị giữa điện thoại & máy tính.',
+    text: 'Tự động đồng bộ từ vựng giữa điện thoại và máy tính.',
   },
   {
     id: 'offline-study',
     icon: WifiOff,
     iconClassName: 'text-emerald-600 dark:text-emerald-400',
-    text: 'Đăng nhập 1 lần, học mượt cả khi ngoại tuyến (offline).',
+    text: 'Chỉ cần đăng nhập một lần, học thoải mái cả khi không có mạng.',
   },
   {
     id: 'ai-assistant',
     icon: Sparkles,
     iconClassName: 'text-violet-600 dark:text-violet-400',
-    text: 'AI hỗ trợ tự điền nghĩa, phiên âm IPA & chấm câu viết.',
+    text: 'Trợ lý AI gợi ý nghĩa, phiên âm chuẩn và chấm câu luyện viết.',
   },
 ];
+
+const LOAD_ERROR_FALLBACK_MESSAGE =
+  'Ứng dụng chưa tải xong dịch vụ đăng nhập. Bạn kiểm tra kết nối mạng rồi thử lại nhé.';
 
 const GoogleBrandMark: React.FC = () => (
   <svg
@@ -195,7 +198,7 @@ export const LoginGate: React.FC<LoginGateProps> = ({
               </h1>
               <p className="text-xs text-slate-500 dark:text-slate-400 flex items-center justify-center gap-2 pt-2">
                 <Loader2 className="w-4 h-4 text-indigo-500 animate-spin shrink-0" />
-                <span>Đang kiểm tra phiên đăng nhập...</span>
+                <span>Đang chuẩn bị sổ từ vựng của bạn...</span>
               </p>
             </div>
           </div>
@@ -212,7 +215,7 @@ export const LoginGate: React.FC<LoginGateProps> = ({
                   Sổ Từ Vựng
                 </h1>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Không thể khởi tạo phiên đăng nhập
+                  Tạm thời chưa kết nối được
                 </p>
               </div>
             </div>
@@ -222,10 +225,7 @@ export const LoginGate: React.FC<LoginGateProps> = ({
               className="p-3.5 rounded-2xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs font-medium flex items-start gap-2.5"
             >
               <AlertCircle className="w-4 h-4 mt-0.5 shrink-0" />
-              <span>
-                {displayedError ||
-                  'Không thể tải dịch vụ đồng bộ. Vui lòng kiểm tra kết nối mạng và thử lại.'}
-              </span>
+              <span>{displayedError || LOAD_ERROR_FALLBACK_MESSAGE}</span>
             </div>
 
             <button
@@ -234,7 +234,7 @@ export const LoginGate: React.FC<LoginGateProps> = ({
               className="w-full min-h-11 px-4 py-2.5 rounded-2xl bg-indigo-600 hover:bg-indigo-700 text-white font-semibold text-sm flex items-center justify-center gap-2 shadow-md shadow-indigo-500/20 transition"
             >
               <RefreshCw className="w-4 h-4" />
-              <span>Thử tải lại</span>
+              <span>Thử lại</span>
             </button>
           </div>
         )}
@@ -251,7 +251,7 @@ export const LoginGate: React.FC<LoginGateProps> = ({
                   Sổ Từ Vựng
                 </h1>
                 <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400">
-                  Ôn đúng thời điểm • Thuộc sâu 4 kỹ năng
+                  Ôn đúng lúc • Nhớ sâu 4 kỹ năng
                 </p>
               </div>
             </div>
@@ -280,7 +280,7 @@ export const LoginGate: React.FC<LoginGateProps> = ({
               >
                 <WifiOff className="w-4 h-4 mt-0.5 shrink-0" />
                 <span>
-                  Thiết bị đang ngoại tuyến. Vui lòng bật kết nối mạng để đăng nhập bằng Google.
+                  Thiết bị đang không có mạng. Bạn bật Wi-Fi hoặc 4G để đăng nhập nhé.
                 </span>
               </div>
             )}
@@ -311,13 +311,13 @@ export const LoginGate: React.FC<LoginGateProps> = ({
               ) : (
                 <>
                   <GoogleBrandMark />
-                  <span>Đăng nhập bằng Google</span>
+                  <span>Tiếp tục với Google</span>
                 </>
               )}
             </button>
 
             <p className="text-[11px] text-center text-slate-500 dark:text-slate-400 leading-relaxed">
-              Dữ liệu từ vựng và tiến độ ôn tập được gắn riêng với tài khoản Google của bạn.
+              Kho từ vựng và tiến độ học được lưu riêng theo tài khoản Google của bạn.
             </p>
           </div>
         )}

@@ -11,7 +11,7 @@ import { ReviewSession } from './components/ReviewSession';
 import { db, seedInitialCardsIfEmpty } from './services/db';
 import { isSyncConfigured } from './services/syncConfig';
 import { isDueToday } from './services/srs';
-import { Card, ReviewMode, MASTERED_BOX_THRESHOLD, getErrorMessage } from './types/card';
+import { Card, ReviewMode, MASTERED_BOX_THRESHOLD } from './types/card';
 import { getStreakInfo, StreakData } from './services/streak';
 import { isSoundEnabled, setSoundEnabled } from './services/sound';
 import type { AuthSnapshot, SyncStatus } from './services/sync';
@@ -21,6 +21,8 @@ type ActiveTab = 'review' | 'add' | 'library';
 const THEME_STORAGE_KEY = 'vocab_theme';
 const THEME_DARK_VALUE = 'dark';
 const THEME_LIGHT_VALUE = 'light';
+const SYNC_LOAD_ERROR_MESSAGE =
+  'Chưa thể kết nối dịch vụ đăng nhập lúc này. Bạn kiểm tra mạng rồi thử lại nhé.';
 const INITIAL_AUTH_SNAPSHOT: AuthSnapshot = {
   status: 'checking',
   user: null,
@@ -81,9 +83,7 @@ export const App: React.FC = () => {
 
   // Safely initialize database and ensure sample cards are removed
   useEffect(() => {
-    seedInitialCardsIfEmpty().catch((initError: unknown) => {
-      console.error('Failed to initialize database', initError);
-    });
+    seedInitialCardsIfEmpty().catch(() => undefined);
   }, []);
 
   // Load Google auth & cloud sync lazily when Firebase is configured
@@ -100,12 +100,9 @@ export const App: React.FC = () => {
         unsubscribeAuth = syncModule.onAuthSnapshot(setAuthSnapshot);
         unsubscribeStatus = syncModule.onSyncStatus(setSyncInfo);
       })
-      .catch((loadError: unknown) => {
+      .catch(() => {
         if (!isEffectActive) return;
-        console.error('Failed to load sync', loadError);
-        setSyncLoadError(
-          'Không thể tải dịch vụ đăng nhập & đồng bộ: ' + getErrorMessage(loadError),
-        );
+        setSyncLoadError(SYNC_LOAD_ERROR_MESSAGE);
       });
 
     return () => {

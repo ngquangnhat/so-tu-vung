@@ -55,7 +55,7 @@ export interface SingleFlightSyncCoordinator {
 
 export const FIRESTORE_BATCH_LIMIT = 400;
 export const FALLBACK_REMOTE_TIMESTAMP = '1970-01-01T00:00:00.000Z';
-export const MAX_ERROR_DETAIL_LENGTH = 260;
+export const SYNC_TIMEOUT_ERROR_CODE = 'sync-timeout';
 
 const DEFAULT_CARD_CATEGORY: CardCategory = 'Từ đơn';
 const DEFAULT_CARD_TOPIC = 'Chung';
@@ -63,28 +63,26 @@ const MIN_BOX_LEVEL = 0;
 const MIN_REVIEW_COUNT = 0;
 const FIRESTORE_CODE_PREFIX = 'firestore/';
 const FIREBASE_ERROR_PERMISSION_DENIED = 'permission-denied';
-const FIREBASE_ERROR_NOT_FOUND = 'not-found';
-const DEFAULT_ERROR_CODE_LABEL = 'error';
-const UNKNOWN_ERROR_DETAIL = 'Không rõ chi tiết lỗi';
 const AUTH_ERROR_NETWORK_FAILED = 'auth/network-request-failed';
 const AUTH_ERROR_POPUP_CLOSED = 'auth/popup-closed-by-user';
 const AUTH_ERROR_CANCELLED_POPUP = 'auth/cancelled-popup-request';
-const AUTH_ERROR_UNAUTHORIZED_DOMAIN = 'auth/unauthorized-domain';
 const AUTH_ERROR_ACCOUNT_EXISTS = 'auth/account-exists-with-different-credential';
+const SYNC_OFFLINE_ERROR_MESSAGE =
+  'Bạn đang ngoại tuyến. Mọi thay đổi vẫn được lưu trên máy và sẽ tự đồng bộ khi có mạng.';
+const SYNC_TIMEOUT_ERROR_MESSAGE =
+  'Kết nối hơi chậm nên chưa đồng bộ được. Bạn thử lại sau ít giây nhé.';
+const SYNC_PERMISSION_DENIED_MESSAGE =
+  'Phiên đăng nhập có thể đã hết hạn. Bạn thử đăng xuất rồi đăng nhập lại nhé.';
+const SYNC_GENERIC_ERROR_MESSAGE =
+  'Tạm thời chưa đồng bộ được. Dữ liệu trên máy vẫn an toàn, bạn thử lại sau ít giây nhé.';
 const AUTH_OFFLINE_ERROR_MESSAGE =
-  'Không có kết nối mạng. Vui lòng bật mạng để đăng nhập bằng Google.';
+  'Chưa có kết nối mạng. Bạn hãy bật Wi-Fi hoặc 4G để đăng nhập nhé.';
 const AUTH_POPUP_CLOSED_MESSAGE =
-  'Bạn đã đóng cửa sổ đăng nhập Google. Vui lòng bấm thử lại.';
-const AUTH_UNAUTHORIZED_DOMAIN_MESSAGE =
-  'Tên miền hiện tại chưa được cấp phép (Authorized Domains) trong Firebase Authentication.';
+  'Bạn vừa đóng cửa sổ đăng nhập Google. Bấm lại khi sẵn sàng nhé.';
 const AUTH_ACCOUNT_EXISTS_MESSAGE =
-  'Email này đã được đăng ký bằng phương thức đăng nhập khác.';
-const OFFLINE_ERROR_MESSAGE =
-  'Đang ngoại tuyến hoặc mất kết nối mạng. Thay đổi trên máy đã được lưu và sẽ tự đồng bộ khi có mạng lại.';
-const PERMISSION_DENIED_ERROR_MESSAGE =
-  'Firestore từ chối quyền truy cập (permission-denied). Kiểm tra lại Firestore Rules cho đường dẫn users/{uid}/cards/{cardId} trong Firebase Console.';
-const NOT_FOUND_ERROR_MESSAGE =
-  'Không tìm thấy cơ sở dữ liệu Firestore (not-found). Kiểm tra database "(default)" đã được tạo trong Firebase Console hoặc kiểm tra lại biến VITE_FIREBASE_DATABASE_ID.';
+  'Email này đã được dùng với cách đăng nhập khác. Bạn thử chọn tài khoản Google khác nhé.';
+const AUTH_GENERIC_ERROR_MESSAGE =
+  'Chưa thể đăng nhập lúc này. Bạn vui lòng thử lại sau ít giây nhé.';
 const NETWORK_FAILURE_PATTERNS: readonly string[] = [
   'failed to fetch',
   'networkerror',
@@ -446,29 +444,37 @@ export function createSingleFlightSyncCoordinator(
 }
 
 export function extractRawErrorCode(error: unknown): string {
-  if (typeof error === 'object' && error !== null && 'code' in error) {
-    const candidateCode = (error as { code?: unknown }).code;
-    if (typeof candidateCode === 'string') {
-      return candidateCode.trim();
+  try {
+    if (typeof error === 'object' && error !== null && 'code' in error) {
+      const candidateCode = (error as { code?: unknown }).code;
+      if (typeof candidateCode === 'string') {
+        return candidateCode.trim();
+      }
     }
+  } catch {
+    return '';
   }
   return '';
 }
 
 function extractErrorDetail(error: unknown): string {
-  if (error instanceof Error) {
-    return error.message.trim();
-  }
-  if (typeof error === 'string') {
-    return error.trim();
-  }
-  if (typeof error === 'object' && error !== null && 'message' in error) {
-    const candidateMessage = (error as { message?: unknown }).message;
-    if (typeof candidateMessage === 'string') {
-      return candidateMessage.trim();
+  try {
+    if (error instanceof Error) {
+      return typeof error.message === 'string' ? error.message.trim() : '';
     }
+    if (typeof error === 'string') {
+      return error.trim();
+    }
+    if (typeof error === 'object' && error !== null && 'message' in error) {
+      const candidateMessage = (error as { message?: unknown }).message;
+      if (typeof candidateMessage === 'string') {
+        return candidateMessage.trim();
+      }
+    }
+  } catch {
+    return '';
   }
-  return String(error).trim();
+  return '';
 }
 
 function isNetworkFetchError(errorDetail: string): boolean {
@@ -483,7 +489,7 @@ export function formatSyncError(error: unknown, isOnline: boolean): SyncErrorDis
   if (!isOnline || isNetworkFetchError(errorDetail)) {
     return {
       state: 'offline',
-      message: OFFLINE_ERROR_MESSAGE,
+      message: SYNC_OFFLINE_ERROR_MESSAGE,
     };
   }
 
@@ -491,25 +497,23 @@ export function formatSyncError(error: unknown, isOnline: boolean): SyncErrorDis
     ? rawErrorCode.slice(FIRESTORE_CODE_PREFIX.length)
     : rawErrorCode;
 
+  if (normalizedCode === SYNC_TIMEOUT_ERROR_CODE) {
+    return {
+      state: 'error',
+      message: SYNC_TIMEOUT_ERROR_MESSAGE,
+    };
+  }
+
   if (normalizedCode === FIREBASE_ERROR_PERMISSION_DENIED) {
     return {
       state: 'error',
-      message: PERMISSION_DENIED_ERROR_MESSAGE,
+      message: SYNC_PERMISSION_DENIED_MESSAGE,
     };
   }
 
-  if (normalizedCode === FIREBASE_ERROR_NOT_FOUND) {
-    return {
-      state: 'error',
-      message: NOT_FOUND_ERROR_MESSAGE,
-    };
-  }
-
-  const displayCode = rawErrorCode || DEFAULT_ERROR_CODE_LABEL;
-  const safeDetail = (errorDetail || UNKNOWN_ERROR_DETAIL).slice(0, MAX_ERROR_DETAIL_LENGTH);
   return {
     state: 'error',
-    message: `[${displayCode}] ${safeDetail}`,
+    message: SYNC_GENERIC_ERROR_MESSAGE,
   };
 }
 
@@ -545,14 +549,9 @@ export function formatAuthError(error: unknown, isOnline: boolean): string {
     return AUTH_POPUP_CLOSED_MESSAGE;
   }
 
-  if (rawErrorCode === AUTH_ERROR_UNAUTHORIZED_DOMAIN) {
-    return AUTH_UNAUTHORIZED_DOMAIN_MESSAGE;
-  }
-
   if (rawErrorCode === AUTH_ERROR_ACCOUNT_EXISTS) {
     return AUTH_ACCOUNT_EXISTS_MESSAGE;
   }
 
-  const safeDetail = (errorDetail || UNKNOWN_ERROR_DETAIL).slice(0, MAX_ERROR_DETAIL_LENGTH);
-  return rawErrorCode ? `[${rawErrorCode}] ${safeDetail}` : safeDetail;
+  return AUTH_GENERIC_ERROR_MESSAGE;
 }

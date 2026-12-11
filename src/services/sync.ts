@@ -22,13 +22,10 @@ import {
 } from 'firebase/firestore/lite';
 import type { Transaction } from 'dexie';
 import { db } from './db';
-import {
-  DEFAULT_FIRESTORE_DATABASE_ID,
-  firebaseConfig,
-  firestoreDatabaseId,
-} from './syncConfig';
+import { firebaseConfig, firestoreDatabaseId } from './syncConfig';
 import {
   FIRESTORE_BATCH_LIMIT,
+  SYNC_TIMEOUT_ERROR_CODE,
   chunkItems,
   computeSyncPlan,
   createPendingChangeMap,
@@ -54,7 +51,6 @@ const CARDS_COLLECTION_NAME = 'cards';
 const PENDING_STORAGE_KEY_PREFIX = 'vocab_sync_pending_v1:';
 const KNOWN_REMOTE_IDS_STORAGE_KEY_PREFIX = 'vocab_sync_known_ids_v1:';
 const LAST_SIGNED_IN_USER_STORAGE_KEY = 'vocab_sync_last_user_v1';
-const CONSOLE_DEFAULT_DATABASE_SEGMENT = '-default-';
 const PUSH_DEBOUNCE_MS = 150;
 const SYNC_TIMEOUT_MS = 15_000;
 const VISIBILITY_SYNC_COOLDOWN_MS = 15_000;
@@ -62,8 +58,9 @@ const MILLISECONDS_PER_SECOND = 1000;
 const MONOTONIC_TIMESTAMP_STEP_MS = 1;
 const AUTH_ERROR_POPUP_BLOCKED = 'auth/popup-blocked';
 const AUTH_ERROR_OPERATION_NOT_SUPPORTED = 'auth/operation-not-supported-in-this-environment';
-const SYNC_TIMEOUT_ERROR_CODE = 'sync-timeout';
 const OFFLINE_PROBE_REASON = 'offline';
+const ACCOUNT_SWITCH_ERROR_MESSAGE =
+  'Chưa thể chuyển đổi sang tài khoản mới lúc này. Bạn thử đăng nhập lại nhé.';
 
 const firebaseApp = initializeApp(firebaseConfig);
 const firebaseAuth = getAuth(firebaseApp);
@@ -93,10 +90,6 @@ export interface SyncStatus {
   remoteCount: number;
   localCount: number;
   pendingCount: number;
-  projectId: string;
-  databaseId: string;
-  verifiedRemoteCount: number | null;
-  dataUrl: string;
 }
 
 interface CodedError extends Error {
@@ -116,10 +109,6 @@ let syncStatus: SyncStatus = {
   remoteCount: 0,
   localCount: 0,
   pendingCount: 0,
-  projectId: firebaseConfig.projectId ?? '',
-  databaseId: firestoreDatabaseId,
-  verifiedRemoteCount: null,
-  dataUrl: '',
 };
 
 const authListeners = new Set<(snapshot: AuthSnapshot) => void>();
@@ -152,8 +141,8 @@ function notifyAuthListener(
 ): void {
   try {
     listener(snapshot);
-  } catch (listenerError: unknown) {
-    console.error('Auth snapshot listener failed', listenerError);
+  } catch {
+    // Isolate subscriber errors so remaining auth listeners still receive updates.
   }
 }
 
@@ -188,8 +177,8 @@ function notifyStatusListener(
 ): void {
   try {
     listener(statusSnapshot);
-  } catch (listenerError: unknown) {
-    console.error('Sync status listener failed', listenerError);
+  } catch {
+    // Isolate subscriber errors so remaining status listeners still receive updates.
   }
 }
 
@@ -272,9 +261,8 @@ function readPendingChanges(userId: string): PendingChangeMap {
       const parsedMap = parsePendingMap(rawText);
       pendingMemoryFallback.set(userId, clonePendingMap(parsedMap));
       return parsedMap;
-    } catch (storageError: unknown) {
+    } catch {
       isLocalStorageAvailable = false;
-      console.warn('Unable to read pending sync changes from localStorage', storageError);
     }
   }
   const fallbackMap = pendingMemoryFallback.get(userId);
@@ -293,9 +281,8 @@ function writePendingChanges(userId: string, pendingChanges: PendingChangeMap): 
     } else {
       localStorage.setItem(storageKey, JSON.stringify(clonedMap));
     }
-  } catch (storageError: unknown) {
+  } catch {
     isLocalStorageAvailable = false;
-    console.warn('Unable to persist pending sync changes to localStorage', storageError);
   }
 }
 
@@ -323,9 +310,8 @@ function readKnownRemoteIds(userId: string): string[] {
       const parsedIds = parseKnownRemoteIds(rawText);
       knownIdsMemoryFallback.set(userId, [...parsedIds]);
       return parsedIds;
-    } catch (storageError: unknown) {
+    } catch {
       isLocalStorageAvailable = false;
-      console.warn('Unable to read known remote IDs from localStorage', storageError);
     }
   }
   return [...(knownIdsMemoryFallback.get(userId) ?? [])];
@@ -338,9 +324,8 @@ function writeKnownRemoteIds(userId: string, knownIds: readonly string[]): void 
 
   try {
     localStorage.setItem(getKnownIdsStorageKey(userId), JSON.stringify(copiedIds));
-  } catch (storageError: unknown) {
+  } catch {
     isLocalStorageAvailable = false;
-    console.warn('Unable to persist known remote IDs to localStorage', storageError);
   }
 }
 
@@ -352,9 +337,8 @@ function readLastSignedInUserId(): string | null {
       const resolvedUserId = trimmedUserId.length > 0 ? trimmedUserId : null;
       lastSignedInUserMemoryFallback = resolvedUserId;
       return resolvedUserId;
-    } catch (storageError: unknown) {
+    } catch {
       isLocalStorageAvailable = false;
-      console.warn('Unable to read last signed-in user from localStorage', storageError);
     }
   }
   return lastSignedInUserMemoryFallback;
@@ -372,9 +356,8 @@ function writeLastSignedInUserId(userId: string): void {
     } else {
       localStorage.setItem(LAST_SIGNED_IN_USER_STORAGE_KEY, normalizedUserId);
     }
-  } catch (storageError: unknown) {
+  } catch {
     isLocalStorageAvailable = false;
-    console.warn('Unable to persist last signed-in user to localStorage', storageError);
   }
 }
 
@@ -415,23 +398,10 @@ function getCardDocumentRef(userId: string, cardId: string) {
   return doc(firestore, USERS_COLLECTION_NAME, userId, CARDS_COLLECTION_NAME, cardId);
 }
 
-function buildConsoleDataUrl(userId: string): string {
-  if (!firebaseConfig.projectId) return '';
-  const consoleDatabaseSegment =
-    firestoreDatabaseId === DEFAULT_FIRESTORE_DATABASE_ID
-      ? CONSOLE_DEFAULT_DATABASE_SEGMENT
-      : encodeURIComponent(firestoreDatabaseId);
-  return `https://console.firebase.google.com/project/${encodeURIComponent(
-    firebaseConfig.projectId,
-  )}/firestore/databases/${consoleDatabaseSegment}/data/~2F${USERS_COLLECTION_NAME}~2F${encodeURIComponent(
-    userId,
-  )}~2F${CARDS_COLLECTION_NAME}`;
-}
-
 function createTimeoutError(timeoutMs: number): CodedError {
   const timeoutSeconds = Math.round(timeoutMs / MILLISECONDS_PER_SECOND);
   const timeoutError: CodedError = new Error(
-    `Máy chủ Firestore không phản hồi sau ${timeoutSeconds} giây.`,
+    `Kết nối tạm thời bị gián đoạn sau ${timeoutSeconds} giây.`,
   );
   timeoutError.code = SYNC_TIMEOUT_ERROR_CODE;
   return timeoutError;
@@ -642,7 +612,7 @@ async function uploadRemoteUpserts(
 }
 
 async function executeSingleSyncPass(context: SyncPassContext): Promise<boolean> {
-  const { userId, syncMode, sessionGeneration: expectedGeneration } = context;
+  const { userId, sessionGeneration: expectedGeneration } = context;
 
   try {
     // Step 0: Enforce strict cross-account IndexedDB isolation BEFORE offline check, flush, or pull.
@@ -741,20 +711,11 @@ async function executeSingleSyncPass(context: SyncPassContext): Promise<boolean>
     // Step 6: Persist reconciled knownRemoteIds for future remote-deletion detection.
     writeKnownRemoteIds(userId, syncPlan.nextKnownRemoteIds);
 
-    // Step 7: On manual resync, perform a server read-back to confirm stored remote count.
-    let verifiedRemoteCount: number | null = null;
-    if (syncMode === 'manual') {
-      const verificationSnapshot = await withTimeout(getDocs(getCardsCollectionRef(userId)));
-      if (!isSessionActive(userId, expectedGeneration)) return false;
-      verifiedRemoteCount = verificationSnapshot.size;
-    }
-
     const finalLocalCount = await db.cards.count();
     if (!isSessionActive(userId, expectedGeneration)) return false;
 
     const finalPendingCount = Object.keys(readPendingChanges(userId)).length;
-    const finalRemoteCount =
-      verifiedRemoteCount !== null ? verifiedRemoteCount : syncPlan.nextKnownRemoteIds.length;
+    const finalRemoteCount = syncPlan.nextKnownRemoteIds.length;
     lastSuccessfulSyncAtMs = Date.now();
 
     setSyncStatus({
@@ -764,12 +725,10 @@ async function executeSingleSyncPass(context: SyncPassContext): Promise<boolean>
       localCount: finalLocalCount,
       remoteCount: finalRemoteCount,
       pendingCount: finalPendingCount,
-      verifiedRemoteCount,
     });
     return true;
   } catch (error: unknown) {
     if (!isSessionActive(userId, expectedGeneration)) return false;
-    console.error('Sync failed', error);
     const errorDisplay = formatSyncError(error, isBrowserOnline());
     const fallbackLocalCount = await db.cards.count().catch(() => syncStatus.localCount);
     if (!isSessionActive(userId, expectedGeneration)) return false;
@@ -792,7 +751,13 @@ const syncCoordinator = createSingleFlightSyncCoordinator({
     sessionGeneration: activeSessionGeneration,
   }),
   onPassUnhandledError: (error, context) => {
-    console.error('Unhandled sync coordinator pass error', context, error);
+    if (!isSessionActive(context.userId, context.sessionGeneration)) return;
+    const errorDisplay = formatSyncError(error, isBrowserOnline());
+    setSyncStatus({
+      state: errorDisplay.state,
+      message: errorDisplay.message,
+      pendingCount: Object.keys(readPendingChanges(context.userId)).length,
+    });
   },
 });
 
@@ -815,8 +780,6 @@ function startUserSyncSession(userId: string): void {
     lastSync: null,
     remoteCount: 0,
     pendingCount,
-    verifiedRemoteCount: null,
-    dataUrl: buildConsoleDataUrl(userId),
   });
 
   const handleBrowserOnline = () => {
@@ -858,7 +821,7 @@ function startUserSyncSession(userId: string): void {
   void syncCoordinator.trigger(userId, 'auto');
 }
 
-/** Manual "sync now": flush pending changes, reconcile with server, and read back verified remote count. */
+/** Manual "sync now": flush pending changes, reconcile with server, and update local/remote counts. */
 export async function resyncNow(): Promise<void> {
   const userId = currentUserId;
   if (authSnapshot.status !== 'authenticated' || !userId) return;
@@ -868,7 +831,6 @@ export async function resyncNow(): Promise<void> {
 
 getRedirectResult(firebaseAuth).catch((redirectError: unknown) => {
   if (currentUserId !== null) return;
-  console.error('Google redirect sign-in failed', redirectError);
   setAuthSnapshot({
     redirectErrorMessage: formatAuthError(redirectError, isBrowserOnline()),
   });
@@ -899,16 +861,14 @@ onAuthStateChanged(firebaseAuth, (user) => {
           });
           startUserSyncSession(user.uid);
         })
-        .catch((isolationError: unknown) => {
-          console.error('Cross-account local isolation failed; aborting session entry', isolationError);
+        .catch(() => {
           if (!isSessionActive(user.uid, expectedGeneration)) return;
           stopActiveSession();
           currentUserId = null;
           setAuthSnapshot({
             status: 'unauthenticated',
             user: null,
-            redirectErrorMessage:
-              'Không thể dọn dữ liệu cục bộ của tài khoản trước đó. Vui lòng thử đăng nhập lại.',
+            redirectErrorMessage: ACCOUNT_SWITCH_ERROR_MESSAGE,
           });
           signOut(firebaseAuth).catch(() => undefined);
         });
@@ -937,8 +897,6 @@ onAuthStateChanged(firebaseAuth, (user) => {
       remoteCount: 0,
       localCount: 0,
       pendingCount: 0,
-      verifiedRemoteCount: null,
-      dataUrl: '',
     });
   }
 });
@@ -973,8 +931,8 @@ export async function signOutUser(): Promise<void> {
     clearPushDebounceTimer();
     try {
       await syncCoordinator.trigger(userId, 'auto');
-    } catch (flushError: unknown) {
-      console.warn('Best-effort sync before sign-out failed', flushError);
+    } catch {
+      // Best-effort sync before sign-out; proceed to sign out even if flushing fails.
     }
   }
   await signOut(firebaseAuth);

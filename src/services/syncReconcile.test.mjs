@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {
   FALLBACK_REMOTE_TIMESTAMP,
   FIRESTORE_BATCH_LIMIT,
-  MAX_ERROR_DETAIL_LENGTH,
+  SYNC_TIMEOUT_ERROR_CODE,
   areCardsEqual,
   chunkItems,
   computeSyncPlan,
@@ -30,6 +30,123 @@ const PROTO_CARD_ID = '__proto__';
 const USER_PRIMARY_ID = 'user-primary';
 const USER_SECONDARY_ID = 'user-secondary';
 const MACROTASK_FLUSH_DELAY_MS = 0;
+const OVERSIZED_JARGON_REPEAT_COUNT = 20;
+const NUMERIC_ERROR_CODE = 500;
+const HTTP_BAD_GATEWAY_CODE = 502;
+
+const EXPECTED_SYNC_OFFLINE_MESSAGE =
+  'Bạn đang ngoại tuyến. Mọi thay đổi vẫn được lưu trên máy và sẽ tự đồng bộ khi có mạng.';
+const EXPECTED_SYNC_TIMEOUT_MESSAGE =
+  'Kết nối hơi chậm nên chưa đồng bộ được. Bạn thử lại sau ít giây nhé.';
+const EXPECTED_SYNC_PERMISSION_MESSAGE =
+  'Phiên đăng nhập có thể đã hết hạn. Bạn thử đăng xuất rồi đăng nhập lại nhé.';
+const EXPECTED_SYNC_GENERIC_MESSAGE =
+  'Tạm thời chưa đồng bộ được. Dữ liệu trên máy vẫn an toàn, bạn thử lại sau ít giây nhé.';
+const EXPECTED_AUTH_OFFLINE_MESSAGE =
+  'Chưa có kết nối mạng. Bạn hãy bật Wi-Fi hoặc 4G để đăng nhập nhé.';
+const EXPECTED_AUTH_POPUP_CLOSED_MESSAGE =
+  'Bạn vừa đóng cửa sổ đăng nhập Google. Bấm lại khi sẵn sàng nhé.';
+const EXPECTED_AUTH_ACCOUNT_EXISTS_MESSAGE =
+  'Email này đã được dùng với cách đăng nhập khác. Bạn thử chọn tài khoản Google khác nhé.';
+const EXPECTED_AUTH_GENERIC_MESSAGE =
+  'Chưa thể đăng nhập lúc này. Bạn vui lòng thử lại sau ít giây nhé.';
+
+const FORBIDDEN_TECHNICAL_PATTERNS = [
+  /firebase/i,
+  /firestore/i,
+  /console/i,
+  /rules/i,
+  /indexeddb/i,
+  /gemini/i,
+  /api\s*key/i,
+  /cookie/i,
+  /VITE_/,
+  /ERR_/i,
+  /authorized/i,
+  /permission-denied/i,
+  /not-found/i,
+  /sync-timeout/i,
+  /unavailable/i,
+  /auth\//i,
+  /\[/,
+  /\]/,
+  /502/,
+  /503/,
+];
+
+function createHostileErrorFixtures() {
+  const corruptedMessageError = new Error('original error message');
+  Object.defineProperty(corruptedMessageError, 'message', {
+    value: null,
+    configurable: true,
+  });
+
+  const throwingCodeGetterObject = Object.create(null);
+  Object.defineProperty(throwingCodeGetterObject, 'code', {
+    get() {
+      throw new Error('hostile code getter explosion');
+    },
+    enumerable: true,
+  });
+
+  const throwingMessageGetterObject = Object.create(null);
+  Object.defineProperty(throwingMessageGetterObject, 'message', {
+    get() {
+      throw new Error('hostile message getter explosion');
+    },
+    enumerable: true,
+  });
+
+  const hostileProxy = new Proxy(
+    {},
+    {
+      has() {
+        throw new Error('hostile proxy has trap explosion');
+      },
+      get() {
+        throw new Error('hostile proxy get trap explosion');
+      },
+      getPrototypeOf() {
+        throw new Error('hostile proxy getPrototypeOf trap explosion');
+      },
+    },
+  );
+
+  const numericCodeObject = { code: NUMERIC_ERROR_CODE, message: 'numeric code payload' };
+  const objectCodeObject = { code: { nested: 'permission-denied' }, message: 'object code payload' };
+  const nullPrototypeNetworkError = Object.assign(Object.create(null), {
+    message: 'Failed to fetch',
+  });
+  const throwingCodeWithNetworkMessage = Object.create(null);
+  Object.defineProperty(throwingCodeWithNetworkMessage, 'code', {
+    get() {
+      throw new Error('hostile code getter with network message');
+    },
+    enumerable: true,
+  });
+  throwingCodeWithNetworkMessage.message = 'Failed to fetch';
+
+  return {
+    hostileGenericThrows: [
+      corruptedMessageError,
+      throwingCodeGetterObject,
+      throwingMessageGetterObject,
+      hostileProxy,
+      numericCodeObject,
+      objectCodeObject,
+    ],
+    nullPrototypeNetworkError,
+    throwingCodeWithNetworkMessage,
+  };
+}
+
+function assertNoTechnicalJargonLeaked(message) {
+  assert.equal(typeof message, 'string');
+  assert.equal(message.length > 0, true);
+  for (const forbiddenPattern of FORBIDDEN_TECHNICAL_PATTERNS) {
+    assert.doesNotMatch(message, forbiddenPattern);
+  }
+}
 
 function createCard(overrides = {}) {
   return {
@@ -348,7 +465,7 @@ function createDeferred() {
   console.log('✓ Test 5: Card equality, prototype keys & deterministic sanitizeRemoteCardRecord verified');
 }
 
-// Dimension 6: Large dataset chunking (> 400), invalid chunkSize guards & formatSyncError diagnostics
+// Dimension 6: Large dataset chunking (> 400), invalid chunkSize guards & friendly formatSyncError
 {
   assert.equal(FIRESTORE_BATCH_LIMIT, 400);
 
@@ -375,28 +492,84 @@ function createDeferred() {
   assert.deepEqual(chunkItems(['alpha', 'beta', 'gamma'], 0.4), [['alpha', 'beta', 'gamma']]);
   assert.deepEqual(chunkItems(['alpha', 'beta', 'gamma'], 2), [['alpha', 'beta'], ['gamma']]);
 
-  // extractRawErrorCode
+  // extractRawErrorCode (including hostile getters, throwing Proxy & non-string codes)
+  const {
+    hostileGenericThrows,
+    nullPrototypeNetworkError,
+    throwingCodeWithNetworkMessage,
+  } = createHostileErrorFixtures();
   assert.equal(extractRawErrorCode({ code: '  auth/popup-blocked  ' }), 'auth/popup-blocked');
   assert.equal(extractRawErrorCode(null), '');
   assert.equal(extractRawErrorCode('plain-string'), '');
+  assert.equal(extractRawErrorCode(nullPrototypeNetworkError), '');
+  assert.equal(extractRawErrorCode(throwingCodeWithNetworkMessage), '');
+  for (const hostileError of hostileGenericThrows) {
+    assert.equal(extractRawErrorCode(hostileError), '');
+  }
 
   // formatSyncError: offline
-  const offlineResult = formatSyncError(new Error('anything'), false);
+  const offlineResult = formatSyncError(new Error('Firestore offline stack trace'), false);
   assert.equal(offlineResult.state, 'offline');
-  assert.match(offlineResult.message, /ngoại tuyến|mất kết nối/i);
+  assert.equal(offlineResult.message, EXPECTED_SYNC_OFFLINE_MESSAGE);
+  assertNoTechnicalJargonLeaked(offlineResult.message);
 
   // formatSyncError: fetch network errors while navigator.onLine is still true
   const failedFetchResult = formatSyncError(new TypeError('Failed to fetch'), true);
   assert.equal(failedFetchResult.state, 'offline');
+  assert.equal(failedFetchResult.message, EXPECTED_SYNC_OFFLINE_MESSAGE);
+  assertNoTechnicalJargonLeaked(failedFetchResult.message);
 
   const firefoxNetworkResult = formatSyncError(
     new TypeError('NetworkError when attempting to fetch resource.'),
     true,
   );
   assert.equal(firefoxNetworkResult.state, 'offline');
+  assert.equal(firefoxNetworkResult.message, EXPECTED_SYNC_OFFLINE_MESSAGE);
+  assertNoTechnicalJargonLeaked(firefoxNetworkResult.message);
 
   const safariLoadFailedResult = formatSyncError(new TypeError('Load failed'), true);
   assert.equal(safariLoadFailedResult.state, 'offline');
+  assert.equal(safariLoadFailedResult.message, EXPECTED_SYNC_OFFLINE_MESSAGE);
+  assertNoTechnicalJargonLeaked(safariLoadFailedResult.message);
+
+  const chromiumDisconnectedResult = formatSyncError(
+    new TypeError('net::ERR_INTERNET_DISCONNECTED'),
+    true,
+  );
+  assert.equal(chromiumDisconnectedResult.state, 'offline');
+  assert.equal(chromiumDisconnectedResult.message, EXPECTED_SYNC_OFFLINE_MESSAGE);
+  assertNoTechnicalJargonLeaked(chromiumDisconnectedResult.message);
+
+  // formatSyncError: null-prototype object carrying real network message still detects offline
+  const nullPrototypeOfflineResult = formatSyncError(nullPrototypeNetworkError, true);
+  assert.equal(nullPrototypeOfflineResult.state, 'offline');
+  assert.equal(nullPrototypeOfflineResult.message, EXPECTED_SYNC_OFFLINE_MESSAGE);
+  assertNoTechnicalJargonLeaked(nullPrototypeOfflineResult.message);
+
+  // formatSyncError: throwing .code getter does not block extracting network message
+  const throwingCodeNetworkResult = formatSyncError(throwingCodeWithNetworkMessage, true);
+  assert.equal(throwingCodeNetworkResult.state, 'offline');
+  assert.equal(throwingCodeNetworkResult.message, EXPECTED_SYNC_OFFLINE_MESSAGE);
+  assertNoTechnicalJargonLeaked(throwingCodeNetworkResult.message);
+
+  // formatSyncError: timeout (both bare and firestore-prefixed)
+  const timeoutResult = formatSyncError(
+    Object.assign(new Error('Request timed out contacting Firestore'), {
+      code: SYNC_TIMEOUT_ERROR_CODE,
+    }),
+    true,
+  );
+  assert.equal(timeoutResult.state, 'error');
+  assert.equal(timeoutResult.message, EXPECTED_SYNC_TIMEOUT_MESSAGE);
+  assertNoTechnicalJargonLeaked(timeoutResult.message);
+
+  const prefixedTimeoutResult = formatSyncError(
+    { code: `firestore/${SYNC_TIMEOUT_ERROR_CODE}`, message: 'Timed out' },
+    true,
+  );
+  assert.equal(prefixedTimeoutResult.state, 'error');
+  assert.equal(prefixedTimeoutResult.message, EXPECTED_SYNC_TIMEOUT_MESSAGE);
+  assertNoTechnicalJargonLeaked(prefixedTimeoutResult.message);
 
   // formatSyncError: permission-denied (both bare and prefixed)
   const permissionResult = formatSyncError(
@@ -404,58 +577,39 @@ function createDeferred() {
     true,
   );
   assert.equal(permissionResult.state, 'error');
-  assert.match(permissionResult.message, /permission-denied/i);
-  assert.match(permissionResult.message, /Rules/i);
+  assert.equal(permissionResult.message, EXPECTED_SYNC_PERMISSION_MESSAGE);
+  assertNoTechnicalJargonLeaked(permissionResult.message);
 
   const prefixedPermissionResult = formatSyncError(
     { code: 'firestore/permission-denied', message: 'Denied' },
     true,
   );
   assert.equal(prefixedPermissionResult.state, 'error');
-  assert.match(prefixedPermissionResult.message, /Rules/i);
+  assert.equal(prefixedPermissionResult.message, EXPECTED_SYNC_PERMISSION_MESSAGE);
+  assertNoTechnicalJargonLeaked(prefixedPermissionResult.message);
 
-  // formatSyncError: not-found
-  const notFoundResult = formatSyncError(
-    { code: 'not-found', message: 'Database does not exist.' },
-    true,
-  );
-  assert.equal(notFoundResult.state, 'error');
-  assert.match(notFoundResult.message, /\(default\)/);
-  assert.match(notFoundResult.message, /VITE_FIREBASE_DATABASE_ID/);
-
-  // formatSyncError: unavailable & timeout MUST preserve BOTH code AND original detail
-  const unavailableResult = formatSyncError(
+  // formatSyncError: not-found, unavailable, unknown & hostile non-Error throws -> friendly generic copy
+  const genericSyncErrorCases = [
+    { code: 'not-found', message: 'Database "(default)" not found. Check VITE_FIREBASE_DATABASE_ID.' },
     { code: 'unavailable', message: 'Backend temporarily unreachable via corporate proxy' },
-    true,
-  );
-  assert.equal(unavailableResult.state, 'error');
-  assert.match(unavailableResult.message, /unavailable/);
-  assert.match(unavailableResult.message, /Backend temporarily unreachable via corporate proxy/);
+    new Error('Firebase Console [permission-denied] IndexedDB Gemini API key cookie'),
+    'Unexpected HTTP 502 from edge',
+    HTTP_BAD_GATEWAY_CODE,
+    null,
+    undefined,
+    {},
+    Object.create(null),
+    ...hostileGenericThrows,
+  ];
 
-  const timeoutResult = formatSyncError(
-    Object.assign(new Error('Máy chủ Firestore không phản hồi sau 15 giây.'), {
-      code: 'sync-timeout',
-    }),
-    true,
-  );
-  assert.equal(timeoutResult.state, 'error');
-  assert.match(timeoutResult.message, /sync-timeout/);
-  assert.match(timeoutResult.message, /15 giây/);
+  for (const errorCase of genericSyncErrorCases) {
+    const syncErrorResult = formatSyncError(errorCase, true);
+    assert.equal(syncErrorResult.state, 'error');
+    assert.equal(syncErrorResult.message, EXPECTED_SYNC_GENERIC_MESSAGE);
+    assertNoTechnicalJargonLeaked(syncErrorResult.message);
+  }
 
-  // formatSyncError: non-Error throws (string, null, number)
-  const rawStringResult = formatSyncError('Unexpected HTTP 502 from edge', true);
-  assert.equal(rawStringResult.state, 'error');
-  assert.match(rawStringResult.message, /Unexpected HTTP 502 from edge/);
-
-  const numericErrorResult = formatSyncError(502, true);
-  assert.equal(numericErrorResult.state, 'error');
-  assert.match(numericErrorResult.message, /502/);
-
-  const nullErrorResult = formatSyncError(null, true);
-  assert.equal(nullErrorResult.state, 'error');
-  assert.equal(nullErrorResult.message.length > 0, true);
-
-  console.log('✓ Test 6: Large dataset chunking, chunkSize guards & formatSyncError verified');
+  console.log('✓ Test 6: Large dataset chunking, chunkSize guards & friendly formatSyncError verified');
 }
 
 // Dimension 7: Single-flight sync coordinator concurrency, re-entrancy, mode upgrades & failure isolation
@@ -781,10 +935,8 @@ async function runCoordinatorTests() {
 
 await runCoordinatorTests();
 
-// Dimension 8: Cross-account local-card isolation & Firebase Auth error formatting
+// Dimension 8: Cross-account local-card isolation & consumer-friendly Auth error formatting
 {
-  const OVERSIZED_ERROR_PADDING_LENGTH = 100;
-
   // isBrowserOnline sanity check in Node runtime
   assert.equal(isBrowserOnline(), true);
 
@@ -804,95 +956,77 @@ await runCoordinatorTests();
   assert.equal(shouldClearLocalCardsOnSignIn(USER_PRIMARY_ID, '   '), false);
 
   // formatAuthError: offline, offline precedence over known auth codes & network-request-failed
-  assert.equal(
-    formatAuthError(new Error('anything'), false),
-    'Không có kết nối mạng. Vui lòng bật mạng để đăng nhập bằng Google.',
-  );
-  assert.equal(
+  const {
+    hostileGenericThrows,
+    nullPrototypeNetworkError,
+    throwingCodeWithNetworkMessage,
+  } = createHostileErrorFixtures();
+  const authOfflineCases = [
+    formatAuthError(new Error('Firebase auth error'), false),
     formatAuthError({ code: 'auth/popup-closed-by-user', message: 'Popup closed' }, false),
-    'Không có kết nối mạng. Vui lòng bật mạng để đăng nhập bằng Google.',
-  );
-  assert.equal(
     formatAuthError({ code: 'auth/network-request-failed', message: 'Network error' }, true),
-    'Không có kết nối mạng. Vui lòng bật mạng để đăng nhập bằng Google.',
-  );
-
-  // formatAuthError: browser fetch failures while navigator.onLine is true
-  assert.equal(
     formatAuthError(new TypeError('Failed to fetch'), true),
-    'Không có kết nối mạng. Vui lòng bật mạng để đăng nhập bằng Google.',
-  );
-  assert.equal(
     formatAuthError(new TypeError('Load failed'), true),
-    'Không có kết nối mạng. Vui lòng bật mạng để đăng nhập bằng Google.',
-  );
-  assert.equal(
     formatAuthError(new TypeError('NetworkError when attempting to fetch resource.'), true),
-    'Không có kết nối mạng. Vui lòng bật mạng để đăng nhập bằng Google.',
-  );
+    formatAuthError(new TypeError('net::ERR_INTERNET_DISCONNECTED'), true),
+    formatAuthError(nullPrototypeNetworkError, true),
+    formatAuthError(throwingCodeWithNetworkMessage, true),
+  ];
+
+  for (const authOfflineMessage of authOfflineCases) {
+    assert.equal(authOfflineMessage, EXPECTED_AUTH_OFFLINE_MESSAGE);
+    assertNoTechnicalJargonLeaked(authOfflineMessage);
+  }
 
   // formatAuthError: popup closed / cancelled
-  assert.equal(
-    formatAuthError({ code: 'auth/popup-closed-by-user', message: 'Popup closed' }, true),
-    'Bạn đã đóng cửa sổ đăng nhập Google. Vui lòng bấm thử lại.',
+  const popupClosedMessage = formatAuthError(
+    { code: 'auth/popup-closed-by-user', message: 'Popup closed' },
+    true,
   );
-  assert.equal(
-    formatAuthError({ code: 'auth/cancelled-popup-request', message: 'Cancelled' }, true),
-    'Bạn đã đóng cửa sổ đăng nhập Google. Vui lòng bấm thử lại.',
-  );
+  assert.equal(popupClosedMessage, EXPECTED_AUTH_POPUP_CLOSED_MESSAGE);
+  assertNoTechnicalJargonLeaked(popupClosedMessage);
 
-  // formatAuthError: unauthorized domain & account exists with different credential
-  assert.equal(
-    formatAuthError({ code: 'auth/unauthorized-domain', message: 'Domain not allowed' }, true),
-    'Tên miền hiện tại chưa được cấp phép (Authorized Domains) trong Firebase Authentication.',
+  const cancelledPopupMessage = formatAuthError(
+    { code: 'auth/cancelled-popup-request', message: 'Cancelled' },
+    true,
   );
-  assert.equal(
-    formatAuthError(
-      { code: 'auth/account-exists-with-different-credential', message: 'Exists' },
-      true,
-    ),
-    'Email này đã được đăng ký bằng phương thức đăng nhập khác.',
-  );
+  assert.equal(cancelledPopupMessage, EXPECTED_AUTH_POPUP_CLOSED_MESSAGE);
+  assertNoTechnicalJargonLeaked(cancelledPopupMessage);
 
-  // formatAuthError: Firebase error code with empty/whitespace message uses UNKNOWN_ERROR_DETAIL fallback
-  assert.equal(
-    formatAuthError({ code: 'auth/internal-error', message: '   ' }, true),
-    '[auth/internal-error] Không rõ chi tiết lỗi',
+  // formatAuthError: account exists with different credential
+  const accountExistsMessage = formatAuthError(
+    { code: 'auth/account-exists-with-different-credential', message: 'Exists' },
+    true,
   );
+  assert.equal(accountExistsMessage, EXPECTED_AUTH_ACCOUNT_EXISTS_MESSAGE);
+  assertNoTechnicalJargonLeaked(accountExistsMessage);
 
-  // formatAuthError: generic Firebase error preserves BOTH code AND detail
-  const genericFirebaseMessage = formatAuthError(
+  // formatAuthError: unauthorized-domain, internal errors, oversized jargon & hostile non-Error throws
+  const oversizedJargonMessage = 'Firebase Authentication Authorized Domains [auth/internal-error] '.repeat(
+    OVERSIZED_JARGON_REPEAT_COUNT,
+  );
+  const genericAuthErrorCases = [
+    { code: 'auth/unauthorized-domain', message: 'Domain not in Authorized Domains' },
+    { code: 'auth/internal-error', message: '   ' },
     { code: 'auth/internal-error', message: 'OAuth provider returned 503' },
-    true,
-  );
-  assert.match(genericFirebaseMessage, /auth\/internal-error/);
-  assert.match(genericFirebaseMessage, /OAuth provider returned 503/);
+    { code: 'auth/custom-failure', message: oversizedJargonMessage },
+    new Error(oversizedJargonMessage),
+    new Error('Unexpected token exchange error IndexedDB Gemini API key cookie'),
+    'Raw auth failure text',
+    null,
+    undefined,
+    {},
+    Object.create(null),
+    ...hostileGenericThrows,
+  ];
 
-  // formatAuthError: detail truncation at MAX_ERROR_DETAIL_LENGTH (260 chars)
-  const oversizedMessage = 'x'.repeat(MAX_ERROR_DETAIL_LENGTH + OVERSIZED_ERROR_PADDING_LENGTH);
-  const truncatedPlainMessage = formatAuthError(new Error(oversizedMessage), true);
-  assert.equal(truncatedPlainMessage.length, MAX_ERROR_DETAIL_LENGTH);
+  for (const authErrorCase of genericAuthErrorCases) {
+    const authGenericMessage = formatAuthError(authErrorCase, true);
+    assert.equal(authGenericMessage, EXPECTED_AUTH_GENERIC_MESSAGE);
+    assertNoTechnicalJargonLeaked(authGenericMessage);
+  }
 
-  const truncatedCodedMessage = formatAuthError(
-    { code: 'auth/custom-failure', message: oversizedMessage },
-    true,
-  );
-  assert.equal(
-    truncatedCodedMessage,
-    `[auth/custom-failure] ${'x'.repeat(MAX_ERROR_DETAIL_LENGTH)}`,
-  );
-
-  // formatAuthError: plain Error & hostile non-Error throws (string, null, undefined, empty object)
-  assert.equal(
-    formatAuthError(new Error('Unexpected token exchange error'), true),
-    'Unexpected token exchange error',
-  );
-  assert.equal(formatAuthError('Raw auth failure text', true), 'Raw auth failure text');
-  assert.equal(formatAuthError(null, true), 'null');
-  assert.equal(formatAuthError(undefined, true), 'undefined');
-  assert.equal(formatAuthError({}, true), '[object Object]');
-
-  console.log('✓ Test 8: Cross-account local isolation & formatAuthError verified');
+  console.log('✓ Test 8: Cross-account local isolation & friendly formatAuthError verified');
 }
 
 console.log('--- ALL 8 SYNC, AUTH & COORDINATOR UNIT TEST DIMENSIONS PASSED SUCCESSFULLY! ---');

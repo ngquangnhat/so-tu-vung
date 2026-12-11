@@ -48,7 +48,7 @@ function getSyncPillAppearance(syncState: SyncStatus['state'] | undefined): Sync
   }
   if (syncState === 'offline') {
     return {
-      label: 'Ngoại tuyến',
+      label: 'Đang ngoại tuyến',
       pillClassName:
         'bg-amber-50/90 dark:bg-amber-950/40 border-amber-300 dark:border-amber-800 text-amber-600 dark:text-amber-400',
       icon: <CloudOff className="w-3.5 h-3.5 shrink-0" />,
@@ -56,7 +56,7 @@ function getSyncPillAppearance(syncState: SyncStatus['state'] | undefined): Sync
   }
   if (syncState === 'error') {
     return {
-      label: 'Lỗi đồng bộ',
+      label: 'Chưa đồng bộ được',
       pillClassName:
         'bg-rose-50/90 dark:bg-rose-950/40 border-rose-300 dark:border-rose-800 text-rose-600 dark:text-rose-400',
       icon: <AlertCircle className="w-3.5 h-3.5 shrink-0" />,
@@ -127,7 +127,7 @@ export const Header: React.FC<HeaderProps> = ({
               </span>
             </h1>
             <p className="text-[11px] text-slate-500 dark:text-slate-400 hidden md:block">
-              Ôn đúng thời điểm • Thuộc sâu 4 kỹ năng
+              Ôn đúng lúc • Nhớ sâu 4 kỹ năng
             </p>
           </div>
         </div>
@@ -235,8 +235,8 @@ export const Header: React.FC<HeaderProps> = ({
           <button
             type="button"
             onClick={onOpenSettings}
-            title="Cài đặt Tài khoản & Sao lưu"
-            aria-label="Cài đặt Tài khoản & Sao lưu"
+            title="Cài đặt"
+            aria-label="Cài đặt"
             className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center transition shrink-0"
           >
             <Settings className="w-4 h-4 sm:w-5 sm:h-5" />
